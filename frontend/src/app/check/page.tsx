@@ -1,6 +1,7 @@
 "use client";
+/* eslint-disable @next/next/no-img-element -- images are user uploads, blob previews, or backend-served files with unknown dimensions/hosts, so next/image optimization does not apply */
 
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import TopNav from "@/components/TopNav";
 import { api } from "@/lib/api";
 
@@ -19,27 +20,21 @@ export default function DeveloperCheckPage() {
   const [errorMsg, setErrorMsg] = useState("");
   const [isDragging, setIsDragging] = useState(false);
 
-  async function loadBrandsList() {
+  const loadBrandsList = useCallback(async () => {
     const list = await api.listBrands().catch(() => []);
     const arr = Array.isArray(list) ? list : [];
     setBrands(arr);
     const params = new URLSearchParams(window.location.search);
     const qBrand = params.get("brand");
-    if (qBrand && arr.some((b) => b.brand_id === qBrand)) {
-      setBrandId(qBrand);
-    } else {
-      const omni = arr.find((b: any) => b.brand_id === "omnigpt_ai" || b.brand_id === "omnigpt-ai");
-      if (omni) {
-        setBrandId(omni.brand_id);
-      } else if (arr.length && !brandId) {
-        setBrandId(arr[0].brand_id);
-      }
-    }
-  }
+    const omni = arr.find((b: any) => b.brand_id === "omnigpt_ai" || b.brand_id === "omnigpt-ai");
+    const target =
+      qBrand && arr.some((b) => b.brand_id === qBrand) ? qBrand : omni?.brand_id;
+    setBrandId((prev) => target || prev || arr[0]?.brand_id || "");
+  }, []);
 
   useEffect(() => {
     loadBrandsList();
-  }, []);
+  }, [loadBrandsList]);
 
   const selectedBrand = brands.find((b) => b.brand_id === brandId);
 

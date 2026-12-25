@@ -79,7 +79,9 @@ from backend.app.services.opencv_analyzer import opencv_analyzer
 
 @pytest.fixture(scope="module")
 def client():
-    return TestClient(app)
+    # Identify as the test org: default-org is no longer a skeleton key
+    # that can access every tenant.
+    return TestClient(app, headers={"X-User-Id": "test-dev", "X-User-Role": "developer", "X-Org-Id": "test_master_brand"})
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -676,12 +678,15 @@ def test_19_user_permissions_and_rbac():
 # ===========================================================================
 def test_20_audit_logs(client):
     """Tests immutable audit logging and query summary."""
-    res = client.get("/api/v1/audit/logs?org_id=test_master_brand&user_role=Administrator")
+    from backend.app.core.auth import UserRole as _UR
+    from tests.auth_helpers import make_user_token
+    _h = {"Authorization": f"Bearer {make_user_token(_UR.ADMIN, 'test_master_brand', 'audit-admin')}"}
+    res = client.get("/api/v1/audit/logs?org_id=test_master_brand", headers=_h)
     assert res.status_code == 200
     logs = res.json()
     assert isinstance(logs, list)
 
-    summary_res = client.get("/api/v1/audit/summary?org_id=test_master_brand&user_role=Administrator")
+    summary_res = client.get("/api/v1/audit/summary?org_id=test_master_brand", headers=_h)
     assert summary_res.status_code == 200
     summary = summary_res.json()
     assert "total_events" in summary

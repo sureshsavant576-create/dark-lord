@@ -210,8 +210,15 @@ def test_claims_api_endpoints():
     """
     Tests REST API endpoints for claim verification and human sign-off.
     """
+    # Tenant-bound: identify as org-claim-test (dev header identity) and
+    # sign off with a real compliance-lead account.
+    from backend.app.core.auth import UserRole
+    from tests.auth_helpers import make_user_token
+    dev_headers = {"X-User-Id": "claim-dev", "X-User-Role": "developer", "X-Org-Id": "org-claim-test"}
+    lead_headers = {"Authorization": f"Bearer {make_user_token(UserRole.COMPLIANCE_LEAD, 'org-claim-test', 'claim-lead')}"}
+
     # 1. POST /api/v1/claims/verify
-    res = client.post("/api/v1/claims/verify", json={
+    res = client.post("/api/v1/claims/verify", headers=dev_headers, json={
         "org_id": "org-claim-test",
         "brand_id": "apex-cloud",
         "text": "Apex Shield Mesh delivers sub-millisecond packet latency. Ranked #1 industry leader with 100% guaranteed results."
@@ -224,7 +231,7 @@ def test_claims_api_endpoints():
     assert data["requires_human_review"] is True
 
     # 2. POST /api/v1/claims/human-review
-    decision_res = client.post("/api/v1/claims/human-review", json={
+    decision_res = client.post("/api/v1/claims/human-review", headers=lead_headers, json={
         "finding_id": data["findings"][0]["finding_id"],
         "reviewer_name": "Marcus Vance",
         "reviewer_role": "Chief Compliance Officer",
@@ -234,4 +241,4 @@ def test_claims_api_endpoints():
     })
     assert decision_res.status_code == 200
     assert decision_res.json()["status"] == "RECORDED"
-    assert "Marcus Vance" in decision_res.json()["authorized_reviewer"]
+    assert "compliance_lead" in decision_res.json()["authorized_reviewer"]

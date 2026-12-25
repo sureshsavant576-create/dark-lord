@@ -3,7 +3,7 @@
  * Communicates with the FastAPI backend while maintaining zero secret leakage.
  */
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "/api/v1";
+const API_BASE = (process.env.NEXT_PUBLIC_API_URL || "/api/v1").replace(/\/+$/, "");
 
 export interface SystemStatus {
   app_name: string;
@@ -116,8 +116,8 @@ export interface AuditEvent {
 // HTTP Request Helper
 // ---------------------------------------------------------------------------
 
-async function request<T>(endpoint: string, options: RequestInit = {}, isRetry = false): Promise<T> {
-  const url = `${API_BASE}${endpoint}`;
+async function request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
+  const url = `${API_BASE}${endpoint.startsWith("/") ? endpoint : `/${endpoint}`}`;
   const token =
     typeof window !== "undefined" ? window.localStorage.getItem("sanket_session_token") : null;
   const response = await fetch(url, {
@@ -130,51 +130,29 @@ async function request<T>(endpoint: string, options: RequestInit = {}, isRetry =
   });
 
   if (!response.ok) {
-    if (response.status === 401 && typeof window !== "undefined" && !isRetry) {
-      const email = window.localStorage.getItem("sanket_user_email");
-      const isDemo = email === "demo@sanket.ai" || token?.startsWith("user_88bbba6639") || token?.includes("apex-cloud");
-      if (isDemo) {
-        try {
-          const loginRes = await fetch(`${API_BASE}/auth/login`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ email: "demo@sanket.ai", password: "DemoJudge2026!" }),
-          });
-          if (loginRes.ok) {
-            const data = await loginRes.json();
-            window.localStorage.setItem("sanket_session_token", data.session_token);
-            window.localStorage.setItem("sanket_org_id", data.org_id || "default-org");
-            window.localStorage.setItem("sanket_company_name", data.company_name || data.org_id || "default-org");
-            window.localStorage.setItem("sanket_user_email", data.email || "");
-            window.localStorage.setItem("sanket_user_role", data.role_label || data.role || "User");
-            return request<T>(endpoint, options, true);
-          }
-        } catch {}
-      }
-
-      window.localStorage.removeItem("sanket_session_token");
-      window.localStorage.removeItem("sanket_user_email");
-      window.localStorage.removeItem("sanket_user_role");
-      window.localStorage.removeItem("sanket_org_id");
-      window.localStorage.removeItem("sanket_company_name");
-      window.localStorage.removeItem("sanket_workspace_session");
-
-      const isPublic = !endpoint.includes("/auth/") && !endpoint.includes("/storage/uploads") && !endpoint.includes("/storage/guidelines");
-      if (isPublic) {
-        return request<T>(endpoint, options, true);
-      }
+    if (response.status === 401 && typeof window !== "undefined") {
+      // Session is invalid/expired: clear it and surface the error honestly.
+      for (const key of [
+        "sanket_session_token", "sanket_user_email", "sanket_user_role",
+        "sanket_org_id", "sanket_company_name", "sanket_workspace_session",
+      ]) window.localStorage.removeItem(key);
     }
     let errorDetail = `HTTP ${response.status} ${response.statusText}`;
     try {
       const errJson = await response.json();
-      errorDetail = errJson.detail || errJson.message || errorDetail;
-    } catch {
-      // ignore
-    }
+      const detail = errJson?.detail ?? errJson?.message;
+      if (typeof detail === "string" && detail) errorDetail = detail;
+      else if (Array.isArray(detail)) {
+        // FastAPI validation errors: [{loc, msg, type}, ...]
+        errorDetail = detail.map((d: any) => d?.msg || JSON.stringify(d)).join("; ");
+      } else if (detail) errorDetail = JSON.stringify(detail);
+    } catch { /* non-JSON error body: keep HTTP status message */ }
     throw new Error(errorDetail);
   }
 
-  return response.json() as Promise<T>;
+  if (response.status === 204) return undefined as T;
+  const text = await response.text();
+  return (text ? JSON.parse(text) : undefined) as T;
 }
 
 // ---------------------------------------------------------------------------
@@ -276,8 +254,8 @@ export const api = {
   },
 
   // Claim Verification
-  async verifyClaims(claims: string[], org_id: string = "default-org"): Promise<ClaimVerificationResult[]> {
-    return request<ClaimVerificationResult[]>("/claims/verify", {
+  async verifyClaims(claims: string[], org_id: string = "default-org"): Promise<any> {
+    return request<any>("/claims/verify", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ claims, org_id }),
@@ -308,17 +286,20 @@ export const api = {
   },
 
   // Insights
-  async getBrandInsights(org_id: string = "default-org"): Promise<BrandInsightReport> {
-    return request<BrandInsightReport>(`/insights/report?org_id=${encodeURIComponent(org_id)}`);
+  async getBrandInsights(brand_id: string, org_id?: string): Promise<any> {
+    const q = org_id ? `?org_id=${encodeURIComponent(org_id)}` : "";
+    return request<any>(`/insights/${encodeURIComponent(brand_id)}${q}`);
   },
 
   // Audit
-  async getAuditLogs(org_id: string = "default-org", user_role: string = "Administrator"): Promise<AuditEvent[]> {
-    return request<AuditEvent[]>(`/audit/logs?org_id=${encodeURIComponent(org_id)}&user_role=${encodeURIComponent(user_role)}`);
+  async getAuditLogs(org_id: string = "default-org", user_role?: string): Promise<AuditEvent[]> {
+    const q = user_role ? `&user_role=${encodeURIComponent(user_role)}` : "";
+    return request<AuditEvent[]>(`/audit/logs?org_id=${encodeURIComponent(org_id)}${q}`);
   },
 
-  async getAuditSummary(org_id: string = "default-org", user_role: string = "Administrator"): Promise<any> {
-    return request<any>(`/audit/summary?org_id=${encodeURIComponent(org_id)}&user_role=${encodeURIComponent(user_role)}`);
+  async getAuditSummary(org_id: string = "default-org", user_role?: string): Promise<any> {
+    const q = user_role ? `&user_role=${encodeURIComponent(user_role)}` : "";
+    return request<any>(`/audit/summary?org_id=${encodeURIComponent(org_id)}${q}`);
   },
 
   // Secure Storage

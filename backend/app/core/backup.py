@@ -319,12 +319,11 @@ class BackupService:
                 pass
 
         demo_email = "demo@sanket.ai"
-        if not any(u.get("email") == demo_email for u in users_data.values()):
+        from backend.app.core.config import settings as _settings
+        if _settings.demo_user_enabled and not any(u.get("email") == demo_email for u in users_data.values()):
             user_id = f"user_{hashlib.sha256(demo_email.encode()).hexdigest()[:10]}"
-            # Standard pbkdf2 hash for DemoJudge2026!
-            salt = b"sanket_demo_salt"
-            key = hashlib.pbkdf2_hmac("sha256", "DemoJudge2026!".encode("utf-8"), salt, 100_000)
-            hashed = f"{salt.hex()}:{key.hex()}"
+            from backend.app.core.auth import auth_service as _auth
+            hashed = _auth.hash_password(_settings.DEMO_USER_PASSWORD or "DemoJudge2026!")
             users_data[user_id] = {
                 "user_id": user_id,
                 "email": demo_email,

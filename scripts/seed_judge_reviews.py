@@ -1,3 +1,24 @@
+#!/usr/bin/env python3
+"""
+DEMO DATA SEEDER - writes two hand-written sample content reviews into
+data/db/content_reviews.json so the dashboard has something to show.
+
+WARNING: the seeded scores/metrics are illustrative demo data, NOT output
+of a real inspection run. Never run this against a production data dir.
+Requires explicit confirmation:  python scripts/seed_judge_reviews.py --yes
+Run from the repository root.
+"""
+import os as _os
+import sys as _sys
+
+if __name__ != "__main__" or "--yes" not in _sys.argv:
+    print(__doc__)
+    print("Refusing to write demo data without: python scripts/seed_judge_reviews.py --yes")
+    raise SystemExit(2)
+if _os.environ.get("ENVIRONMENT", "").lower() == "production":
+    print("Refusing to seed demo data with ENVIRONMENT=production")
+    raise SystemExit(2)
+
 import json
 from pathlib import Path
 from backend.app.models.content_review import ContentReviewReport

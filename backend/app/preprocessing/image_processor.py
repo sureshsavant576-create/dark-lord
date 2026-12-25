@@ -20,18 +20,20 @@ class ImageMetadataResult(BaseModel):
 def calculate_sharpness(img: Image.Image) -> float:
     try:
         gray = img.convert("L")
-        gray = gray.resize((256, 256))
+        scale = 256.0 / max(gray.width, gray.height, 1)
+        if scale < 1:
+            gray = gray.resize((max(1, round(gray.width * scale)), max(1, round(gray.height * scale))))
         arr = np.array(gray, dtype=np.float64)
-
+        padded = np.pad(arr, 1, mode="edge")
         laplacian = (
-            np.roll(arr, 1, axis=0) + np.roll(arr, -1, axis=0) +
-            np.roll(arr, 1, axis=1) + np.roll(arr, -1, axis=1) -
+            padded[:-2, 1:-1] + padded[2:, 1:-1] +
+            padded[1:-1, :-2] + padded[1:-1, 2:] -
             4 * arr
         )
         variance = float(np.var(laplacian))
         return round(variance, 2)
     except Exception:
-        return 150.0
+        return 0.0  # unmeasurable is not "sharp"
 
 def classify_aspect_ratio(width: int, height: int) -> Tuple[str, float]:
     ratio = width / height if height > 0 else 1.0

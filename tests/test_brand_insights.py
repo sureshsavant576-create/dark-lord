@@ -146,46 +146,49 @@ def test_insights_api_endpoints():
     Verifies all 8 REST API endpoints mounted on /api/v1/insights.
     """
     client = TestClient(app)
+    # Insights are tenant-bound: authenticate as the demo admin (apex-cloud).
+    login = client.post("/api/v1/auth/login", json={"email": "demo@sanket.ai", "password": "DemoJudge2026!"})
+    headers = {"Authorization": f"Bearer {login.json()['session_token']}"}
 
     # 1. Full report
-    r1 = client.get("/api/v1/insights/apex_cloud?org_id=apex_cloud")
+    r1 = client.get("/api/v1/insights/apex_cloud?org_id=apex_cloud", headers=headers)
     assert r1.status_code == 200
     data1 = r1.json()
     assert data1["brand_id"] == "apex_cloud"
     assert data1["data_sufficiency"] == "STATISTICALLY_SUFFICIENT"
 
     # 2. Repeated violations
-    r2 = client.get("/api/v1/insights/apex_cloud/violations?org_id=apex_cloud")
+    r2 = client.get("/api/v1/insights/apex_cloud/violations?org_id=apex_cloud", headers=headers)
     assert r2.status_code == 200
     assert isinstance(r2.json(), list)
 
     # 3. Terminology
-    r3 = client.get("/api/v1/insights/apex_cloud/terminology?org_id=apex_cloud")
+    r3 = client.get("/api/v1/insights/apex_cloud/terminology?org_id=apex_cloud", headers=headers)
     assert r3.status_code == 200
     assert isinstance(r3.json(), list)
 
     # 4. Visual
-    r4 = client.get("/api/v1/insights/apex_cloud/visual?org_id=apex_cloud")
+    r4 = client.get("/api/v1/insights/apex_cloud/visual?org_id=apex_cloud", headers=headers)
     assert r4.status_code == 200
     assert isinstance(r4.json(), list)
 
     # 5. Claims
-    r5 = client.get("/api/v1/insights/apex_cloud/claims?org_id=apex_cloud")
+    r5 = client.get("/api/v1/insights/apex_cloud/claims?org_id=apex_cloud", headers=headers)
     assert r5.status_code == 200
     assert isinstance(r5.json(), list)
 
     # 6. Departments
-    r6 = client.get("/api/v1/insights/apex_cloud/departments?org_id=apex_cloud")
+    r6 = client.get("/api/v1/insights/apex_cloud/departments?org_id=apex_cloud", headers=headers)
     assert r6.status_code == 200
     assert isinstance(r6.json(), list)
 
     # 7. Ambiguity
-    r7 = client.get("/api/v1/insights/apex_cloud/ambiguity?org_id=apex_cloud")
+    r7 = client.get("/api/v1/insights/apex_cloud/ambiguity?org_id=apex_cloud", headers=headers)
     assert r7.status_code == 200
     assert isinstance(r7.json(), list)
 
     # 8. Export Audit
-    r8 = client.get("/api/v1/insights/apex_cloud/export?org_id=apex_cloud")
+    r8 = client.get("/api/v1/insights/apex_cloud/export?org_id=apex_cloud", headers=headers)
     assert r8.status_code == 200
     export_data = r8.json()
     assert "report_header" in export_data
@@ -194,7 +197,7 @@ def test_insights_api_endpoints():
     assert "guideline_improvement_recommendations" in export_data
 
     # 9. Guardrail verification via API for empty brand
-    r9 = client.get("/api/v1/insights/brand_totally_empty?org_id=org_totally_empty")
+    r9 = client.get("/api/v1/insights/brand_totally_empty?org_id=org_totally_empty", headers=headers)
     assert r9.status_code == 200
     assert r9.json()["data_sufficiency"] == "INSUFFICIENT_DATA"
     assert len(r9.json()["repeated_violations"]) == 0

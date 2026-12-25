@@ -77,6 +77,7 @@ class WorkflowItem(BaseModel):
     escalation_reason: Optional[str] = None
     assigned_reviewer: Optional[str] = None
     created_by: str
+    created_by_id: Optional[str] = None
     created_at: str
     updated_at: str
 

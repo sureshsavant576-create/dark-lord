@@ -1,7 +1,7 @@
 from __future__ import annotations
 import logging
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 
 from backend.app.models.insights import (
@@ -13,6 +13,7 @@ from backend.app.models.insights import (
     UnsupportedClaimInsight,
     VisualInconsistencyInsight,
 )
+from backend.app.core.auth import UserContext, get_current_user, verify_tenant_access
 from backend.app.services.brand_insights_service import brand_insights_service
 
 logger = logging.getLogger(__name__)
@@ -24,7 +25,8 @@ router = APIRouter(prefix="/insights", tags=["Brand Insights & Recurring Issues"
 def get_brand_insights_report(
     brand_id: str,
     background_tasks: BackgroundTasks,
-    org_id: Optional[str] = Query(default=None, description="Tenant organization ID")
+    org_id: Optional[str] = Query(default=None, description="Tenant organization ID"),
+    user: UserContext = Depends(get_current_user)
 ) -> BrandInsightsReport:
     """
     Generates and returns the complete Brand Insights & Recurring Issues report for a brand.
@@ -33,7 +35,8 @@ def get_brand_insights_report(
     returns INSUFFICIENT_DATA and withholds statistical conclusions.
     """
     try:
-        report = brand_insights_service.generate_report(brand_id=brand_id, org_id=org_id)
+        verify_tenant_access(user, org_id or user.org_id)
+        report = brand_insights_service.generate_report(brand_id=brand_id, org_id=org_id or user.org_id)
         from backend.app.services.supabase_service import supabase_service
         background_tasks.add_task(supabase_service.save_brand_insights, report)
         return report
@@ -45,7 +48,8 @@ def get_brand_insights_report(
 @router.get("/{brand_id}/violations", response_model=List[GuidelineViolationInsight])
 def get_repeated_violations(
     brand_id: str,
-    org_id: Optional[str] = Query(default=None)
+    org_id: Optional[str] = Query(default=None),
+    user: UserContext = Depends(get_current_user)
 ) -> List[GuidelineViolationInsight]:
     """
     Returns repeated brand guideline violations sorted by frequency and severity.
@@ -57,7 +61,8 @@ def get_repeated_violations(
 @router.get("/{brand_id}/terminology", response_model=List[IncorrectTerminologyInsight])
 def get_incorrect_terminology(
     brand_id: str,
-    org_id: Optional[str] = Query(default=None)
+    org_id: Optional[str] = Query(default=None),
+    user: UserContext = Depends(get_current_user)
 ) -> List[IncorrectTerminologyInsight]:
     """
     Returns frequently incorrect or prohibited terminology with approved brand replacements.
@@ -69,7 +74,8 @@ def get_incorrect_terminology(
 @router.get("/{brand_id}/visual", response_model=List[VisualInconsistencyInsight])
 def get_visual_inconsistencies(
     brand_id: str,
-    org_id: Optional[str] = Query(default=None)
+    org_id: Optional[str] = Query(default=None),
+    user: UserContext = Depends(get_current_user)
 ) -> List[VisualInconsistencyInsight]:
     """
     Returns common visual inconsistencies (off-brand color drift, contrast failures, clutter, logo spacing).
@@ -81,7 +87,8 @@ def get_visual_inconsistencies(
 @router.get("/{brand_id}/claims", response_model=List[UnsupportedClaimInsight])
 def get_unsupported_claims(
     brand_id: str,
-    org_id: Optional[str] = Query(default=None)
+    org_id: Optional[str] = Query(default=None),
+    user: UserContext = Depends(get_current_user)
 ) -> List[UnsupportedClaimInsight]:
     """
     Returns repeated unsupported, exaggerated, or contradictory promotional claims.
@@ -93,7 +100,8 @@ def get_unsupported_claims(
 @router.get("/{brand_id}/departments", response_model=List[DepartmentRecurringProblem])
 def get_department_problems(
     brand_id: str,
-    org_id: Optional[str] = Query(default=None)
+    org_id: Optional[str] = Query(default=None),
+    user: UserContext = Depends(get_current_user)
 ) -> List[DepartmentRecurringProblem]:
     """
     Returns department-level compliance metrics, risk index rankings, and recurring problem modes.
@@ -105,7 +113,8 @@ def get_department_problems(
 @router.get("/{brand_id}/ambiguity", response_model=List[AmbiguousGuidelineInsight])
 def get_ambiguous_guidelines(
     brand_id: str,
-    org_id: Optional[str] = Query(default=None)
+    org_id: Optional[str] = Query(default=None),
+    user: UserContext = Depends(get_current_user)
 ) -> List[AmbiguousGuidelineInsight]:
     """
     Identifies guidelines that appear unclear or frequently misunderstood across teams,
@@ -118,7 +127,8 @@ def get_ambiguous_guidelines(
 @router.get("/{brand_id}/export")
 def export_brand_insights_audit(
     brand_id: str,
-    org_id: Optional[str] = Query(default=None)
+    org_id: Optional[str] = Query(default=None),
+    user: UserContext = Depends(get_current_user)
 ) -> JSONResponse:
     """
     Exports the executive compliance audit report as structured JSON.

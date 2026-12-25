@@ -79,12 +79,37 @@ class PreprocessingPipeline:
             color_result = extract_color_palette(file_path)
             colors_hex = color_result.hex_list
             dominant_hex = color_result.dominant_color.hex_code
-            text_summary = f"Image {img_meta.width}x{img_meta.height} ({img_meta.aspect_ratio}), Dominant Color: {dominant_hex}"
+            # OCR the creative itself: previously image text was never
+            # extracted in the inspection pipeline, so prohibited terms /
+            # claims printed on a poster were invisible to deterministic
+            # checks unless the user also typed the copy manually.
+            ocr_text = ""
+            try:
+                from backend.app.services.ocr_service import ocr_service
+                ocr_text = (ocr_service.extract_text(file_path).get("text") or "").strip()
+            except Exception:
+                ocr_text = ""
+            text_summary = ocr_text or f"Image {img_meta.width}x{img_meta.height} ({img_meta.aspect_ratio}), Dominant Color: {dominant_hex}"
+            if ocr_text:
+                txt_fp = extract_text_fingerprint(ocr_text, avoid_terms)
             vis_fp = extract_visual_fingerprint(file_path)
 
         elif category == "document":
             if file_path.suffix.lower() == ".pdf":
                 doc_result = extract_text_from_pdf(file_path)
+                if not doc_result.full_text.strip():
+                    # Scanned/image-only PDF: OCR fallback.
+                    try:
+                        from backend.app.services.ocr_service import ocr_service
+                        ocr_text = (ocr_service.extract_text(file_path).get("text") or "").strip()
+                        if ocr_text:
+                            doc_result = doc_result.model_copy(update={
+                                "full_text": ocr_text,
+                                "word_count": len(ocr_text.split()),
+                                "character_count": len(ocr_text),
+                            })
+                    except Exception:
+                        pass
             else:
                 doc_result = extract_text_from_plain_file(file_path)
             text_summary = doc_result.full_text

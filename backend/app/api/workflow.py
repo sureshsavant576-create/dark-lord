@@ -10,6 +10,7 @@ from backend.app.core.auth import (
     verify_tenant_access,
 )
 from backend.app.models.workflow import (
+    WorkflowRole,
     ApprovalDecisionRequest,
     CommentRequest,
     ContentStatus,
@@ -27,6 +28,26 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/workflow", tags=["Organisational Content Review & Approval Workflow"])
 
+_ROLE_MAP = {
+    AuthUserRole.ADMIN: WorkflowRole.ADMINISTRATOR,
+    AuthUserRole.COMPLIANCE_LEAD: WorkflowRole.AUTHORISED_REVIEWER,
+    AuthUserRole.DEVELOPER: WorkflowRole.CREATOR,
+    AuthUserRole.VIEWER: WorkflowRole.CREATOR,
+}
+
+def _bind_actor(payload, user: UserContext):
+    """Actor identity/role come from authentication, never the request body.
+
+    Previously a caller could put user_role="Administrator" in the JSON body
+    and approve their own escalated content.
+    """
+    if user.role == AuthUserRole.VIEWER:
+        raise HTTPException(status_code=403, detail="Forbidden: viewers are read-only.")
+    payload.user_id = user.user_id
+    payload.user_name = user.full_name or user.email or user.user_id
+    payload.user_role = _ROLE_MAP[user.role]
+    return payload
+
 
 @router.post("/items", response_model=WorkflowItem)
 async def submit_content_for_review(
@@ -40,6 +61,7 @@ async def submit_content_for_review(
     the content to an Authorised Reviewer.
     """
     verify_tenant_access(user, payload.org_id)
+    _bind_actor(payload, user)
     try:
         item = workflow_service.submit_content(payload)
         from backend.app.services.supabase_service import supabase_service
@@ -93,6 +115,7 @@ async def add_review_comment(
     Available to all authenticated roles.
     """
     verify_tenant_access(user, org_id)
+    _bind_actor(payload, user)
     try:
         return workflow_service.add_comment(item_id=item_id, org_id=org_id, req=payload)
     except ValueError as ve:
@@ -114,6 +137,7 @@ async def request_content_revision(
     Permitted roles: Manager, Authorised Reviewer, Administrator.
     """
     verify_tenant_access(user, org_id)
+    _bind_actor(payload, user)
     try:
         return workflow_service.request_revision(item_id=item_id, org_id=org_id, req=payload)
     except PermissionError as pe:
@@ -137,6 +161,7 @@ async def submit_revised_version(
     Permitted roles: Creator, Administrator.
     """
     verify_tenant_access(user, org_id)
+    _bind_actor(payload, user)
     try:
         return workflow_service.submit_revision(item_id=item_id, org_id=org_id, req=payload)
     except ValueError as ve:
@@ -160,6 +185,7 @@ async def record_approval_decision(
     approval strictly requires an Authorised Reviewer or Administrator.
     """
     verify_tenant_access(user, org_id)
+    _bind_actor(payload, user)
     try:
         item = workflow_service.record_decision(item_id=item_id, org_id=org_id, req=payload)
         from backend.app.services.supabase_service import supabase_service

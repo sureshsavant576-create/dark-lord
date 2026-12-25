@@ -1,20 +1,33 @@
+# --- Secrets / environment (never commit real values) ---
 .env
-*.env.local
-*.env.*.local
+.env.*
+!.env.example
+frontend/.env
+frontend/.env.*
+!frontend/.env.example
+!frontend/.env.local.example
+*.pem
+*.key
+.auth_secret
+**/.auth_secret
 
+# --- Python ---
 __pycache__/
 *.py[cod]
 *$py.class
 *.so
 .Python
+.venv/
+venv/
+env/
 build/
 develop-eggs/
 dist/
 downloads/
 eggs/
 .eggs/
-/lib/
-/lib64/
+lib/
+lib64/
 parts/
 sdist/
 var/
@@ -25,51 +38,47 @@ share/python-wheels/
 *.egg
 .pytest_cache/
 .coverage
+.coverage.*
 htmlcov/
+.tox/
+.mypy_cache/
+.ruff_cache/
 
-data/storage/uploads/*
-!data/storage/uploads/.gitkeep
-data/storage/guidelines/*
-!data/storage/guidelines/.gitkeep
-data/storage/test_audit_tmp/
-data/backups/*.zip
-data/backups/*.tmp
-data/backups/*.json
-!data/backups/.gitkeep
-data/db/*.sqlite
-data/db/*.db
-data/db/*.json
-data/db/*.jsonl
-data/db/*.tmp
-data/db/.auth_secret
-data/db/audit_logs/
-data/storage/tenants/
-data/storage/test_audit_tmp/
-!data/db/.gitkeep
+# --- Runtime data: local JSON DBs, uploads, backups, audit logs ---
+# Everything under data/ is runtime state; only the .gitkeep placeholders
+# that preserve the directory layout are tracked.
+data/**
+!data/**/
+!data/**/.gitkeep
+*.sqlite
+*.sqlite3
+*.db
+*.jsonl
 
+# --- Node / Next.js ---
 node_modules/
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
+pnpm-debug.log*
 .next/
 out/
+*.tsbuildinfo
+next-env.d.ts
 
-my_mistakes.md
-*.audit.md
+# --- Logs / local scratch ---
+*.log
 scratch/
 test_assets/
-local_reports/
-reports/
-docs/
-*.pdf
-generate_report.py
-run_*.py
+test_data/
+tests/fixtures/
+backend/app/static/brand/test_*.png
+playwright-report/
+test-results/
 
+# --- Editors / OS ---
 .vscode/
 .idea/
 .DS_Store
 Thumbs.db
-
-backend/app/static/brand/test_*.png
-test_data/
-tests/fixtures/
+*.json.lock

@@ -137,7 +137,7 @@ class ComprehensiveSecurityAuditSuite(unittest.TestCase):
             "org_id": "org_beta"
         })
         self.assertEqual(res.status_code, 403)
-        self.assertIn("Administrative accounts cannot be self-registered", res.json()["detail"])
+        self.assertIn("cannot be self-registered", res.json()["detail"])
 
     # -------------------------------------------------------------------------
     # 4. Multi-Tenant Organisation Data Isolation

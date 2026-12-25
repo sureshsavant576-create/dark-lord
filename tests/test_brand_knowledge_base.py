@@ -184,18 +184,21 @@ def test_knowledge_base_api_endpoints():
     Tests REST API endpoints for Brand Knowledge Base.
     """
     # 1. Seed enterprise knowledge
-    seed_res = client.post("/api/v1/knowledge/seed?org_id=org-api-test&brand_id=test-brand")
+    from backend.app.core.auth import UserRole
+    from tests.auth_helpers import make_user_token
+    headers = {"Authorization": f"Bearer {make_user_token(UserRole.COMPLIANCE_LEAD, 'org-api-test', 'kb-lead')}"}
+    seed_res = client.post("/api/v1/knowledge/seed?org_id=org-api-test&brand_id=test-brand", headers=headers)
     assert seed_res.status_code == 200
     assert seed_res.json()["total_items"] >= 10
 
     # 2. List items for org
-    list_res = client.get("/api/v1/knowledge/items?org_id=org-api-test")
+    list_res = client.get("/api/v1/knowledge/items?org_id=org-api-test", headers=headers)
     assert list_res.status_code == 200
     items = list_res.json()
     assert len(items) >= 10
 
     # 3. Semantic search
-    search_res = client.post("/api/v1/knowledge/search", json={
+    search_res = client.post("/api/v1/knowledge/search", headers=headers, json={
         "query": "zero trust SLA 99.999% uptime",
         "org_id": "org-api-test",
         "top_k": 3

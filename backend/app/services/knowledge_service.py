@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from backend.app.core.config import settings
+from backend.app.core.json_store import load_json_dict, save_json
 from backend.app.models.knowledge_base import (
     ClaimEvidence,
     KnowledgeCategory,
@@ -27,11 +28,17 @@ from backend.app.models.knowledge_base import (
 logger = logging.getLogger(__name__)
 
 
+def _norm_org(org_id) -> str:
+    return str(org_id or "").replace("-", "_").lower().strip()
+
+
 def generate_semantic_embedding(text: str, dim: int = 384) -> List[float]:
     """
-    Generates a deterministic 384-dimensional unit-normalized semantic embedding vector
-    for pgvector cosine distance search.
-    Maps n-grams and tokens into the vector space with L2 normalization.
+    Deterministic 384-dim hashed bag-of-words/bigram embedding (feature
+    hashing), L2-normalised. This is lexical retrieval, NOT a learned
+    semantic embedding and NOT pgvector: synonyms with no shared tokens
+    score ~0. It needs no external service and is fully reproducible;
+    swap in a real embedding model + pgvector if semantic recall matters.
     """
     clean_text = re.sub(r"[^\w\s]", " ", text.lower())
     words = clean_text.split()
@@ -71,22 +78,22 @@ def cosine_similarity(v1: List[float], v2: List[float]) -> float:
     norm2 = math.sqrt(sum(b * b for b in v2))
     if norm1 <= 1e-8 or norm2 <= 1e-8:
         return 0.0
-    return max(0.0, min(1.0, dot / (norm1 * norm2)))
+    return max(-1.0, min(1.0, dot / (norm1 * norm2)))
 
 
 class KnowledgeBaseService:
     """
     Enterprise Brand Knowledge Base Service with:
     1. Multi-tenant organisation data isolation (strict org_id partitioning)
-    2. Supabase Row Level Security (RLS) support
-    3. Semantic vector retrieval via pgvector embeddings (384-dim)
+    2. Optional Supabase mirroring (RLS SQL generator included)
+    3. Lexical hashed-vector retrieval (384-dim feature hashing, in-process)
     4. Mandatory guideline versioning and audit changelog tracking
     5. Provenance integrity (strictly forbids unapproved AI as company facts)
     """
 
     def __init__(self, db_path: Optional[Path] = None, history_path: Optional[Path] = None):
-        self.db_path = db_path or (settings.DB_DIR / "brand_knowledge_base.json")
-        self.history_path = history_path or (settings.DB_DIR / "brand_knowledge_history.json")
+        self.db_path = db_path or (settings.resolve_path(settings.DB_DIR) / "brand_knowledge_base.json")
+        self.history_path = history_path or (settings.resolve_path(settings.DB_DIR) / "brand_knowledge_history.json")
         self._lock = threading.RLock()
         self._ensure_storage()
 
@@ -97,61 +104,21 @@ class KnowledgeBaseService:
         if not self.history_path.exists():
             self.history_path.write_text("{}", encoding="utf-8")
 
-    def _load_all(self) -> Dict[str, dict]:
+    def _load_all(self):
         with self._lock:
-            try:
-                content = self.db_path.read_text(encoding="utf-8").strip()
-                return json.loads(content) if content else {}
-            except Exception as e:
-                logger.error("Failed to load knowledge base: %s", e)
-                return {}
+            return load_json_dict(self.db_path)
 
-    def _save_all(self, data: Dict[str, dict]) -> None:
+    def _save_all(self, data) -> None:
         with self._lock:
-            temp = self.db_path.with_suffix(".tmp")
-            temp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-            import time
-            for i in range(5):
-                try:
-                    temp.replace(self.db_path)
-                    break
-                except OSError:
-                    if i == 4:
-                        self.db_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
-                        try:
-                            temp.unlink(missing_ok=True)
-                        except Exception:
-                            pass
-                    else:
-                        time.sleep(0.05)
+            save_json(self.db_path, data)
 
-    def _load_history(self) -> Dict[str, List[dict]]:
+    def _load_history(self):
         with self._lock:
-            try:
-                content = self.history_path.read_text(encoding="utf-8").strip()
-                return json.loads(content) if content else {}
-            except Exception as e:
-                logger.error("Failed to load knowledge history: %s", e)
-                return {}
+            return load_json_dict(self.history_path)
 
-    def _save_history(self, history: Dict[str, List[dict]]) -> None:
+    def _save_history(self, data) -> None:
         with self._lock:
-            temp = self.history_path.with_suffix(".tmp")
-            temp.write_text(json.dumps(history, indent=2), encoding="utf-8")
-            import time
-            for i in range(5):
-                try:
-                    temp.replace(self.history_path)
-                    break
-                except OSError:
-                    if i == 4:
-                        self.history_path.write_text(json.dumps(history, indent=2), encoding="utf-8")
-                        try:
-                            temp.unlink(missing_ok=True)
-                        except Exception:
-                            pass
-                    else:
-                        time.sleep(0.05)
+            save_json(self.history_path, data)
 
     # -------------------------------------------------------------------------
     # ITEM CREATION & PROVENANCE INTEGRITY
@@ -220,7 +187,7 @@ class KnowledgeBaseService:
                 raise KeyError(f"Knowledge item with ID '{item_id}' not found.")
 
             # Multi-tenant isolation check
-            if raw.get("org_id") != org_id:
+            if _norm_org(raw.get("org_id")) != _norm_org(org_id):
                 raise PermissionError("Access denied: Tenant organization mismatch.")
 
             current_item = KnowledgeItem(**raw)
@@ -280,7 +247,7 @@ class KnowledgeBaseService:
             raw = data.get(item_id)
             if not raw:
                 return False
-            if raw.get("org_id") != org_id:
+            if _norm_org(raw.get("org_id")) != _norm_org(org_id):
                 raise PermissionError("Access denied: Tenant organization mismatch.")
             del data[item_id]
             self._save_all(data)
@@ -294,7 +261,7 @@ class KnowledgeBaseService:
         with self._lock:
             # Check tenant permission
             raw = self._load_all().get(item_id)
-            if not raw or raw.get("org_id") != org_id:
+            if not raw or _norm_org(raw.get("org_id")) != _norm_org(org_id):
                 return []
             history = self._load_history().get(item_id, [])
             return [KnowledgeVersionSnapshot(**h) for h in history]
@@ -306,7 +273,7 @@ class KnowledgeBaseService:
     def get_item(self, item_id: str, org_id: str) -> Optional[KnowledgeItem]:
         data = self._load_all()
         raw = data.get(item_id)
-        if raw and raw.get("org_id") == org_id:
+        if raw and _norm_org(raw.get("org_id")) == _norm_org(org_id):
             return KnowledgeItem(**raw)
         return None
 
@@ -323,7 +290,7 @@ class KnowledgeBaseService:
         data = self._load_all()
         items = []
         for raw in data.values():
-            if raw.get("org_id") != org_id:
+            if _norm_org(raw.get("org_id")) != _norm_org(org_id):
                 continue
             if brand_id:
                 target_bid = brand_id.lower().replace("-", "_").strip()
@@ -344,7 +311,7 @@ class KnowledgeBaseService:
 
     def search_knowledge_base(self, query: KnowledgeSearchQuery) -> List[KnowledgeSearchResult]:
         """
-        Performs semantic vector cosine retrieval (pgvector algorithm) strictly within the organization's silo.
+        Lexical hashed-vector cosine retrieval strictly within the organization's silo.
         Filters only approved items (Rule 6).
         """
         query_embed = generate_semantic_embedding(query.query)
@@ -377,12 +344,14 @@ class KnowledgeBaseService:
             query_words = [w for w in re.split(r"[^\w]+", query_lower) if len(w) > 2]
             title_content = (item.title + " " + item.content + " " + " ".join(item.tags)).lower()
             
-            if query_lower in title_content:
+            if query_lower and query_lower in title_content:
                 sim = min(1.0, sim + 0.35)
             elif query_words:
-                matched_count = sum(1 for w in query_words if w in title_content)
+                # Whole-word matches only ("art" must not match "party").
+                content_words = set(re.split(r"[^\w]+", title_content))
+                matched_count = sum(1 for w in set(query_words) if w in content_words)
                 if matched_count > 0:
-                    sim = min(1.0, sim + (0.15 * matched_count))
+                    sim = min(1.0, sim + 0.15 * matched_count / max(1, len(set(query_words))))
 
             if sim >= query.min_similarity:
                 results.append((sim, item))
@@ -394,7 +363,7 @@ class KnowledgeBaseService:
             KnowledgeSearchResult(
                 item=item,
                 similarity_score=round(sim, 3),
-                retrieval_method="pgvector_cosine_sim",
+                retrieval_method="hashed_bow_cosine",
                 matched_segment=item.title
             )
             for sim, item in results[:query.top_k]
@@ -430,15 +399,19 @@ class KnowledgeBaseService:
                 continue
 
             if item.category == KnowledgeCategory.PROMOTIONAL_CLAIM:
-                # Include verified claim with evidence
                 struct = item.structured_data or {}
+                # Flag expired evidence: claim verification must classify it
+                # OUTDATED, and inspection must not treat it as verified.
+                valid_until = str(struct.get("valid_until") or "")[:10]
+                expired = bool(valid_until and valid_until < now_iso[:10])
                 approved_claims.append({
                     "item_id": item.item_id,
                     "claim_text": struct.get("claim_text") or item.title,
                     "evidence_source": struct.get("evidence_source") or item.content,
                     "evidence_ref": struct.get("evidence_ref"),
                     "valid_until": struct.get("valid_until"),
-                    "substantiated": struct.get("substantiated", True)
+                    "substantiated": struct.get("substantiated", True) and not expired,
+                    "expired": expired
                 })
 
             elif item.category == KnowledgeCategory.PROHIBITED_MESSAGING:
@@ -461,9 +434,9 @@ class KnowledgeBaseService:
             elif item.category == KnowledgeCategory.POLICY_EXCEPTION:
                 struct = item.structured_data or {}
                 # Verify active date range
-                val_from = struct.get("valid_from", "1970-01-01")
-                val_until = struct.get("valid_until", "2099-12-31")
-                if val_from <= now_iso <= val_until:
+                val_from = str(struct.get("valid_from") or "1970-01-01")[:10]
+                val_until = str(struct.get("valid_until") or "2099-12-31")[:10]
+                if val_from <= now_iso[:10] <= val_until:
                     policy_exceptions.append({
                         "exception_id": struct.get("exception_id") or item.item_id,
                         "rule_name": struct.get("rule_name") or item.title,

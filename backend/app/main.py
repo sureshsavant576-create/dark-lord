@@ -68,7 +68,7 @@ app.add_middleware(RateLimitMiddleware)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=settings.cors_origins,
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -115,11 +115,20 @@ STATIC_DIR.mkdir(parents=True, exist_ok=True)
 settings.init_directories()
 
 # Initialize default enterprise knowledge base
-try:
-    from backend.app.services.knowledge_service import knowledge_service
-    knowledge_service.seed_enterprise_knowledge_base("default-org", "apex-cloud")
-except Exception:
-    pass
+if not settings.is_production:
+    try:
+        from backend.app.services.knowledge_service import knowledge_service
+        knowledge_service.seed_enterprise_knowledge_base("default-org", "apex-cloud")
+    except Exception:
+        pass
+
+def _request_user(request: Request):
+    auth_hdr = request.headers.get("Authorization") or ""
+    token = auth_hdr[7:].strip() if auth_hdr.startswith("Bearer ") else ""
+    if not token:
+        token = request.query_params.get("token", "").strip()
+    return auth_service.verify_token(token) if token else None
+
 
 @app.get("/storage/uploads/{file_name:path}")
 async def get_uploaded_storage_file(
@@ -127,43 +136,40 @@ async def get_uploaded_storage_file(
     request: Request
 ):
     """
-    Access-controlled storage resolver preventing unauthorized public downloads of company files.
+    Access-controlled storage resolver.
+
+    Only files that actually live in the bundled public samples directory are
+    public. (Previously any tenant file whose *name* contained "preview",
+    "creative", "sample", ... was served unauthenticated, and the resolver
+    searched every tenant's folder and returned the first match.)
+    Tenant files are served only to a user from that same tenant.
     """
     clean_name = sanitize_filename(file_name)
-    target_path = safe_join_path(settings.UPLOADS_DIR, clean_name)
-    if not target_path.exists() or not target_path.is_file():
-        # Search across tenant uploads folders
-        found = False
-        base_tenants = settings.STORAGE_DIR / "tenants"
-        if base_tenants.exists():
-            for tenant_folder in base_tenants.iterdir():
-                cand = tenant_folder / "uploads" / clean_name
-                if cand.exists() and cand.is_file():
-                    target_path = cand
-                    found = True
-                    break
-        if not found:
-            sample_candidate = STATIC_DIR / "samples" / clean_name
-            if sample_candidate.exists() and sample_candidate.is_file():
-                target_path = sample_candidate
-                found = True
-        if not found:
-            return Response(status_code=404, content="File not found")
 
-    is_sample = any(k in clean_name.lower() for k in ("sample", "compliant", "nike", "grb", "preview", "creative"))
-    if not is_sample:
-        auth_hdr = request.headers.get("Authorization") or ""
-        token = auth_hdr.split("Bearer ", 1)[1].strip() if auth_hdr.startswith("Bearer ") else None
-        if not token:
-            token = request.query_params.get("token") or request.cookies.get("sanket_session_token")
-        user = auth_service.verify_token(token) if token else None
-        if not user:
-            logger.warning("Unauthenticated file access blocked: '%s'", clean_name)
-            return JSONResponse(
-                status_code=401,
-                content={"detail": "Authentication required to access uploaded company assets."}
-            )
-    return FileResponse(target_path)
+    sample_candidate = STATIC_DIR / "samples" / clean_name
+    if sample_candidate.exists() and sample_candidate.is_file():
+        return FileResponse(sample_candidate)
+
+    user = _request_user(request)
+    if not user:
+        logger.warning("Unauthenticated file access blocked: '%s'", clean_name)
+        return JSONResponse(
+            status_code=401,
+            content={"detail": "Authentication required to access uploaded company assets."}
+        )
+
+    # The caller's own tenant folder first, then the shared uploads root
+    # (legacy layout; still authenticated-only).
+    norm = lambda v: str(v or "").replace("-", "_").lower()
+    candidates = [
+        settings.STORAGE_DIR / "tenants" / user.org_id / "uploads" / clean_name,
+        settings.STORAGE_DIR / "tenants" / norm(user.org_id) / "uploads" / clean_name,
+        safe_join_path(settings.UPLOADS_DIR, clean_name),
+    ]
+    for cand in candidates:
+        if cand.exists() and cand.is_file():
+            return FileResponse(cand)
+    return Response(status_code=404, content="File not found")
 
 @app.get("/storage/guidelines/{file_name:path}")
 async def get_guideline_storage_file(

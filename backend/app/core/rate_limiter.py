@@ -13,10 +13,10 @@ class InMemorySlidingWindowRateLimiter:
         self._requests: Dict[str, List[float]] = {}
         self._last_cleanup = time.time()
 
-    def _cleanup_old_entries(self, now: float) -> None:
+    def _cleanup_old_entries(self, now: float, window_seconds: int = 60) -> None:
         if now - self._last_cleanup > 60:
             for key in list(self._requests.keys()):
-                self._requests[key] = [t for t in self._requests[key] if now - t < 60]
+                self._requests[key] = [t for t in self._requests[key] if now - t < window_seconds]
                 if not self._requests[key]:
                     del self._requests[key]
             self._last_cleanup = now
@@ -25,7 +25,7 @@ class InMemorySlidingWindowRateLimiter:
         now = time.time()
         key = f"{client_ip}:{endpoint_category}"
         with self._lock:
-            self._cleanup_old_entries(now)
+            self._cleanup_old_entries(now, window_seconds)
             timestamps = self._requests.get(key, [])
             valid_timestamps = [t for t in timestamps if now - t < window_seconds]
             if len(valid_timestamps) >= max_requests:
@@ -46,6 +46,12 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         "/api/v1/inspect",
         "/api/v1/brands/draft",
         "/api/v1/brands/scan-reference",
+        "/api/v1/brands/extract-palette",
+        "/api/v1/reviews/upload",
+        "/api/v1/reviews/audit",
+        "/api/v1/accessibility",
+        "/api/v1/claims/verify",
+        "/api/v1/system/test-",
     ]
     AUTH_ENDPOINTS = [
         "/api/v1/auth/login",

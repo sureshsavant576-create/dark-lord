@@ -191,37 +191,40 @@ def test_company_level_data_isolation():
 
 
 def test_api_workflow_endpoints():
-    client = TestClient(app)
+    # Actor identity/role are bound from authentication, not the JSON body,
+    # so the API flow uses real registered users (creator + reviewer).
+    from backend.app.core.auth import UserRole
+    from tests.auth_helpers import make_user_token
 
-    # 1. Submit content via API
+    client = TestClient(app)
+    creator_headers = {"Authorization": f"Bearer {make_user_token(UserRole.DEVELOPER, 'org-test-api', 'wf-creator')}"}
+    reviewer_headers = {"Authorization": f"Bearer {make_user_token(UserRole.COMPLIANCE_LEAD, 'org-test-api', 'wf-reviewer')}"}
+
     submit_payload = {
         "org_id": "org-test-api",
         "brand_id": "test-brand",
         "title": "API Launch Test",
         "content_text": "Groundbreaking velocity for cloud apps",
         "user_id": "api_creator",
-        "user_name=" : "Dave",
         "user_name": "Dave",
         "user_role": "Creator"
     }
-    r = client.post("/api/v1/workflow/items", json=submit_payload)
-    assert r.status_code == 200
+    r = client.post("/api/v1/workflow/items", json=submit_payload, headers=creator_headers)
+    assert r.status_code == 200, r.text
     data = r.json()
     item_id = data["item_id"]
     assert data["status"] == "Under Review"
 
-    # 2. Add Comment via API
     cmt_payload = {
         "user_id": "api_mgr",
         "user_name": "Eve",
         "user_role": "Manager",
         "text": "Check typography hierarchy."
     }
-    r2 = client.post(f"/api/v1/workflow/items/{item_id}/comments?org_id=org-test-api", json=cmt_payload)
-    assert r2.status_code == 200
+    r2 = client.post(f"/api/v1/workflow/items/{item_id}/comments?org_id=org-test-api", json=cmt_payload, headers=reviewer_headers)
+    assert r2.status_code == 200, r2.text
     assert r2.json()["text"] == "Check typography hierarchy."
 
-    # 3. Decision (Approve) via API
     dec_payload = {
         "user_id": "api_mgr",
         "user_name": "Eve",
@@ -229,12 +232,11 @@ def test_api_workflow_endpoints():
         "decision": "approve",
         "notes": "Verified and passed."
     }
-    r3 = client.post(f"/api/v1/workflow/items/{item_id}/decision?org_id=org-test-api", json=dec_payload)
-    assert r3.status_code == 200
+    r3 = client.post(f"/api/v1/workflow/items/{item_id}/decision?org_id=org-test-api", json=dec_payload, headers=reviewer_headers)
+    assert r3.status_code == 200, r3.text
     assert r3.json()["status"] == "Approved"
 
-    # 4. View Audit Trail via API
-    r4 = client.get(f"/api/v1/workflow/items/{item_id}/audit-trail?org_id=org-test-api")
+    r4 = client.get(f"/api/v1/workflow/items/{item_id}/audit-trail?org_id=org-test-api", headers=reviewer_headers)
     assert r4.status_code == 200
     trail = r4.json()
     assert len(trail) >= 3

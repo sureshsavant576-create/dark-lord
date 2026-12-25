@@ -5,7 +5,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend.app.main import app
-from backend.app.core.auth import auth_service
+from backend.app.core.auth import UserRole, auth_service
+from tests.auth_helpers import make_user_token
 
 client = TestClient(app)
 
@@ -105,7 +106,7 @@ def test_clear_all_reports_history():
     reports_before = client.get(f"/api/v1/reports?brand_id={brand_id}", headers={"X-User-Role": "admin"}).json()
     assert len(reports_before) >= 2
 
-    admin_token = auth_service.create_session_token("admin-purge", "admin", "default-org")
+    admin_token = make_user_token(UserRole.ADMIN, "default-org", "deletion-admin")
     admin_headers = {"Authorization": f"Bearer {admin_token}"}
 
     # Purge history for this brand
@@ -128,7 +129,7 @@ def test_brand_permanent_deletion_with_cascade():
     Image.new("RGB", (100, 100), color=(255, 215, 0)).save(img_buf, format="PNG")
     img_buf.seek(0)
 
-    lead_token = auth_service.create_session_token("lead-1", "compliance_lead", "org-cascade")
+    lead_token = make_user_token(UserRole.COMPLIANCE_LEAD, "default-org", "deletion-lead")
     lead_headers = {"Authorization": f"Bearer {lead_token}"}
 
     draft_res = client.post(

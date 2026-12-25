@@ -160,8 +160,14 @@ def test_accessibility_api_endpoints(accessible_banner_image: Path):
     """
     Tests REST API endpoints for accessibility checking.
     """
+    # file_path is confined to app storage; copy the fixture there.
+    import shutil
+    from backend.app.core.config import settings as _settings
+    _settings.UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+    stored = _settings.UPLOADS_DIR / accessible_banner_image.name
+    shutil.copy(accessible_banner_image, stored)
     res = client.post("/api/v1/accessibility/check", json={
-        "file_path": str(accessible_banner_image),
+        "file_path": str(stored),
         "text_copy": "Apex Cloud protects mission critical workloads.",
         "provided_alt_text": "Dark navy marketing banner highlighting cloud protection."
     })

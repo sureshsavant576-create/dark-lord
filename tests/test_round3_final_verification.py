@@ -36,7 +36,9 @@ from backend.app.services.workflow_service import (
 
 @pytest.fixture(scope="module")
 def client():
-    return TestClient(app)
+    # Identify as the test org: default-org is no longer a skeleton key
+    # that can access every tenant.
+    return TestClient(app, headers={"X-User-Id": "test-dev", "X-User-Role": "developer", "X-Org-Id": "test_master_brand"})
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -220,8 +222,8 @@ def test_full_approval_workflow_lifecycle():
         item.item_id,
         "test_master_brand",
         ApprovalDecisionRequest(
-            user_id="judge_evaluator",
-            user_name="Demo Judge",
+            user_id="compliance_reviewer_1",  # separation of duties: not the submitter
+            user_name="Compliance Reviewer",
             user_role=WorkflowRole.AUTHORISED_REVIEWER,
             decision="approve",
             notes="Verified against official security policies."
@@ -235,15 +237,17 @@ def test_full_approval_workflow_lifecycle():
 # ===========================================================================
 def test_groq_api_endpoint_handling(client):
     """Verifies that /api/v1/system/test-groq properly handles unconfigured and invalid keys."""
+    # Provider test endpoints require authentication (they spend server quota).
+    login = client.post("/api/v1/auth/login", json={"email": "demo@sanket.ai", "password": "DemoJudge2026!"})
+    headers = {"Authorization": f"Bearer {login.json()['session_token']}"}
     # 1. Unconfigured check
-    res_unconf = client.get("/api/v1/system/test-groq")
+    res_unconf = client.get("/api/v1/system/test-groq", headers=headers)
     assert res_unconf.status_code == 200
     data_unconf = res_unconf.json()
     assert "status" in data_unconf
 
     # 2. Invalid key handling
-    res_inv = client.post("/api/v1/system/test-groq", json={
-        "api_key": "gsk_invalid_test_mock_key_99999",
+    res_inv = client.post("/api/v1/system/test-groq", headers=headers, json={
         "prompt": "Test"
     })
     assert res_inv.status_code == 200

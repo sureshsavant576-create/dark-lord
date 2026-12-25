@@ -37,15 +37,20 @@ class DetailedPaletteResult(BaseModel):
     color_distribution: List[Dict[str, Any]] = Field(default_factory=list)
 
 def clean_hex_code(hex_code: str) -> Optional[str]:
+    """Strictly parse #RGB / #RRGGBB (optional leading #). Anything else -> None.
+
+    Previously non-hex characters were stripped, so "xyz123456" or an
+    8-digit alpha hex silently became a different colour.
+    """
     if not hex_code or not isinstance(hex_code, str):
         return None
-    raw = re.sub(r"[^0-9a-fA-F]", "", hex_code.strip())
+    raw = hex_code.strip()
+    if raw.startswith("#"):
+        raw = raw[1:]
+    if not re.fullmatch(r"[0-9a-fA-F]{3}|[0-9a-fA-F]{6}", raw):
+        return None
     if len(raw) == 3:
         raw = "".join(c * 2 for c in raw)
-    elif len(raw) >= 6:
-        raw = raw[:6]
-    else:
-        return None
     return f"#{raw.upper()}"
 
 def rgb_to_hex(r: int, g: int, b: int) -> str:
@@ -57,12 +62,9 @@ def rgb_to_hex(r: int, g: int, b: int) -> str:
 def hex_to_rgb(hex_code: str) -> Tuple[int, int, int]:
     cleaned = clean_hex_code(hex_code)
     if not cleaned:
-        return (128, 128, 128)
+        raise ValueError(f"Invalid hex colour: {hex_code!r}")
     s = cleaned.lstrip("#")
-    try:
-        return int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16)
-    except Exception:
-        return (128, 128, 128)
+    return int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16)
 
 def rgb_to_xyz(r: int, g: int, b: int) -> Tuple[float, float, float]:
     r_lin = r / 255.0
@@ -177,9 +179,12 @@ def calculate_delta_e(hex1: str, hex2: str) -> float:
 def find_closest_brand_color(detected_hex: str, brand_palette: List[str]) -> Tuple[str, float]:
     valid_palette = [clean_hex_code(c) for c in brand_palette if clean_hex_code(c)]
     if not valid_palette:
-        return detected_hex, 0.0
+        # No approved palette => no match can be claimed (was 0.0 = perfect).
+        return detected_hex, float("inf")
 
-    det_clean = clean_hex_code(detected_hex) or detected_hex
+    det_clean = clean_hex_code(detected_hex)
+    if not det_clean:
+        return valid_palette[0], float("inf")
     best_match = valid_palette[0]
     min_delta = calculate_delta_e(det_clean, best_match)
 
@@ -217,26 +222,10 @@ def extract_detailed_palette(image_path: Path, max_colors: int = 8) -> DetailedP
         with Image.open(image_path) as img:
             img_rgb = img.convert("RGB")
             img_thumb = img_rgb.resize((150, 150), Image.Resampling.LANCZOS)
-            pixels = list(img_thumb.getdata())
-    except Exception:
-        fallback_color = DetailedExtractedColor(
-            hex_code="#07090E",
-            rgb=(7, 9, 14),
-            hsl=(223, 33, 4),
-            percentage=100.0,
-            role="Dominant",
-            is_dark=True,
-            contrast_white=17.5,
-            contrast_black=1.2,
-            color_family="Obsidian Black"
-        )
-        return DetailedPaletteResult(
-            dominant_color=fallback_color,
-            palette=[fallback_color],
-            hex_list=["#07090E"],
-            harmony_type="Minimalist Neutral",
-            color_distribution=[{"hex": "#07090E", "percentage": 100.0, "role": "Dominant"}]
-        )
+            pixels = list(img_thumb.get_flattened_data()) if hasattr(img_thumb, 'get_flattened_data') else list(img_thumb.getdata())
+    except Exception as exc:
+        # Never fabricate a palette for an unreadable image.
+        raise ValueError(f"Could not extract colours from {image_path}: {exc}") from exc
 
     total_pixels = len(pixels)
     quantized_pixels = [((r // 16) * 16 + 8, (g // 16) * 16 + 8, (b // 16) * 16 + 8) for (r, g, b) in pixels]
@@ -248,7 +237,10 @@ def extract_detailed_palette(image_path: Path, max_colors: int = 8) -> DetailedP
         merged = False
         for c in clusters:
             if delta_e_from_lab(lab, c["lab"]) < 12.0:
-                c["cnt"] += cnt
+                total = c["cnt"] + cnt
+                c["rgb"] = tuple(round((c["rgb"][i] * c["cnt"] + rgb[i] * cnt) / total) for i in range(3))
+                c["lab"] = xyz_to_lab(*rgb_to_xyz(*c["rgb"]))
+                c["cnt"] = total
                 merged = True
                 break
         if not merged:
@@ -404,12 +396,12 @@ def prefilter_color_compliance(
         })
 
     total = len(results) if results else 1
-    weighted_score = (exact_count * 100.0 + acceptable_count * 75.0 + max(0, total - outlier_count) * 20.0) / total
+    weighted_score = (exact_count * 100.0 + acceptable_count * 75.0) / total
     compliance_score = round(min(100.0, max(0.0, weighted_score)), 1)
 
     if compliance_score >= 80.0:
         verdict = "PASSED"
-        summary = f"All {total} detected colors closely align with the company's approved palette (Delta E <= 12.0)."
+        summary = f"Detected colours align with the approved palette (score {compliance_score:.0f}/100; {outlier_count} outlier(s))."
     elif compliance_score >= 50.0:
         verdict = "WARNING"
         summary = f"Minor color deviations detected ({outlier_count} tone(s) outside brand standard)."

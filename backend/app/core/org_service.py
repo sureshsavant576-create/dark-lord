@@ -15,12 +15,13 @@ from pydantic import BaseModel, Field
 
 from backend.app.core.auth import UserAccountService, UserRecord, UserRole, auth_service
 from backend.app.core.config import settings
+from backend.app.core.json_store import load_json_dict, save_json
 from backend.app.core.security import sanitize_org_id
 
 logger = logging.getLogger(__name__)
 
-ORGS_DB_PATH = settings.DB_DIR / "organizations.json"
-INVITES_DB_PATH = settings.DB_DIR / "invitations.json"
+ORGS_DB_PATH = settings.resolve_path(settings.DB_DIR) / "organizations.json"
+INVITES_DB_PATH = settings.resolve_path(settings.DB_DIR) / "invitations.json"
 
 
 class TeamRoleLabel(str, Enum):
@@ -87,12 +88,13 @@ class OrganizationService:
         self._ensure_dbs()
 
     def _ensure_dbs(self) -> None:
-        settings.DB_DIR.mkdir(parents=True, exist_ok=True)
+        settings.resolve_path(settings.DB_DIR).mkdir(parents=True, exist_ok=True)
         if not ORGS_DB_PATH.exists():
             ORGS_DB_PATH.write_text("{}", encoding="utf-8")
         if not INVITES_DB_PATH.exists():
             INVITES_DB_PATH.write_text("{}", encoding="utf-8")
-        self._seed_default_orgs()
+        if not settings.is_production:
+            self._seed_default_orgs()
 
     def _seed_default_orgs(self) -> None:
         defaults = [
@@ -142,55 +144,19 @@ class OrganizationService:
 
     def _load_orgs(self) -> Dict[str, dict]:
         with self._lock:
-            try:
-                content = ORGS_DB_PATH.read_text(encoding="utf-8").strip()
-                return json.loads(content) if content else {}
-            except Exception:
-                return {}
+            return load_json_dict(ORGS_DB_PATH)
 
     def _save_orgs(self, data: Dict[str, dict]) -> None:
         with self._lock:
-            tmp = ORGS_DB_PATH.with_suffix(".tmp")
-            tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-            for i in range(5):
-                try:
-                    tmp.replace(ORGS_DB_PATH)
-                    break
-                except OSError:
-                    if i == 4:
-                        ORGS_DB_PATH.write_text(json.dumps(data, indent=2), encoding="utf-8")
-                        try:
-                            tmp.unlink(missing_ok=True)
-                        except Exception:
-                            pass
-                    else:
-                        time.sleep(0.05)
+            save_json(ORGS_DB_PATH, data)
 
     def _load_invites(self) -> Dict[str, dict]:
         with self._lock:
-            try:
-                content = INVITES_DB_PATH.read_text(encoding="utf-8").strip()
-                return json.loads(content) if content else {}
-            except Exception:
-                return []
+            return load_json_dict(INVITES_DB_PATH)
 
     def _save_invites(self, data: Dict[str, dict]) -> None:
         with self._lock:
-            tmp = INVITES_DB_PATH.with_suffix(".tmp")
-            tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-            for i in range(5):
-                try:
-                    tmp.replace(INVITES_DB_PATH)
-                    break
-                except OSError:
-                    if i == 4:
-                        INVITES_DB_PATH.write_text(json.dumps(data, indent=2), encoding="utf-8")
-                        try:
-                            tmp.unlink(missing_ok=True)
-                        except Exception:
-                            pass
-                    else:
-                        time.sleep(0.05)
+            save_json(INVITES_DB_PATH, data)
 
     def get_organization(self, org_id: str) -> Optional[OrganizationRecord]:
         clean = sanitize_org_id(org_id)
@@ -334,7 +300,7 @@ class OrganizationService:
         clean_email = email.strip().lower()
         auth_role, canonical_label = map_team_role_to_auth_role(role_label)
         invite_id = f"inv_{uuid.uuid4().hex[:8]}"
-        invite_code = f"SNK-{clean_org[:4].upper()}-{secrets.token_hex(3).upper()}"
+        invite_code = f"SNK-{clean_org[:4].upper()}-{secrets.token_hex(8).upper()}"  # 64-bit, was 24-bit
 
         inv = TeamInvitation(
             invite_id=invite_id,
@@ -383,6 +349,14 @@ class OrganizationService:
 
             if not matched_inv:
                 raise HTTPException(status_code=404, detail="Invalid or expired invitation code.")
+            try:
+                created = datetime.fromisoformat(matched_inv.created_at)
+                if created.tzinfo is None:
+                    created = created.replace(tzinfo=timezone.utc)
+                if (datetime.now(timezone.utc) - created).days > 7:
+                    raise HTTPException(status_code=410, detail="Invitation code has expired (7-day validity). Ask your admin for a new invite.")
+            except ValueError:
+                pass
 
             if matched_inv.email and matched_inv.email.lower() != clean_email:
                 raise HTTPException(

@@ -1,4 +1,5 @@
 from __future__ import annotations
+import hashlib
 import json
 import logging
 from pathlib import Path
@@ -26,7 +27,7 @@ class AuditService:
     """
 
     def __init__(self, log_dir: Optional[Path] = None):
-        self.log_dir = log_dir or (settings.DB_DIR / "audit_logs")
+        self.log_dir = log_dir or (settings.resolve_path(settings.DB_DIR) / "audit_logs")
         self.log_dir.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
 
@@ -63,16 +64,57 @@ class AuditService:
         )
 
         log_path = self._get_org_log_file(event.org_id)
-        line = event.model_dump_json() + "\n"
-
         with self._lock:
             try:
+                # Hash chain: each record commits to the previous record's
+                # hash, so edits/deletions in the JSONL are detectable
+                # (verify_chain). Previously "tamper-resistant" was a claim
+                # with no mechanism behind it.
+                prev_hash = ""
+                if log_path.exists() and log_path.stat().st_size > 0:
+                    with open(log_path, "rb") as fh:
+                        fh.seek(max(0, log_path.stat().st_size - 65536))
+                        tail = fh.read().decode("utf-8", errors="ignore").strip().splitlines()
+                    if tail:
+                        prev_hash = json.loads(tail[-1]).get("_hash", "")
+                record = event.model_dump(mode="json")
+                record["_prev_hash"] = prev_hash
+                canonical = json.dumps(record, sort_keys=True, default=str)
+                record["_hash"] = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
                 with open(log_path, "a", encoding="utf-8") as f:
-                    f.write(line)
+                    f.write(json.dumps(record, default=str) + "\n")
+                    f.flush()
+                    import os as _os
+                    _os.fsync(f.fileno())
             except Exception as exc:
                 logger.error("Failed to write audit log event: %s", exc)
 
         return event
+
+    def verify_chain(self, org_id: str) -> bool:
+        """Return True iff the org's audit JSONL hash chain is intact."""
+        log_path = self._get_org_log_file(org_id)
+        if not log_path.exists():
+            return True
+        prev_hash = ""
+        with self._lock:
+            for line in log_path.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    return False
+                stored = record.pop("_hash", None)
+                if stored is None and not prev_hash:
+                    continue  # legacy pre-chain record
+                if record.get("_prev_hash", "") != prev_hash:
+                    return False
+                canonical = json.dumps(record, sort_keys=True, default=str)
+                if hashlib.sha256(canonical.encode("utf-8")).hexdigest() != stored:
+                    return False
+                prev_hash = stored
+        return True
 
     def query_events(self, query: AuditLogQuery) -> List[AuditEvent]:
         clean_org = sanitize_org_id(query.org_id)
@@ -120,7 +162,14 @@ class AuditService:
 
     def get_summary(self, org_id: str) -> AuditLogSummary:
         clean_org = sanitize_org_id(org_id)
-        all_events = self.query_events(AuditLogQuery(org_id=clean_org, limit=1000))
+        all_events = []
+        offset = 0
+        while True:
+            page = self.query_events(AuditLogQuery(org_id=clean_org, limit=1000, offset=offset))
+            all_events.extend(page)
+            if len(page) < 1000:
+                break
+            offset += 1000
 
         by_type: Dict[str, int] = {}
         by_sev: Dict[str, int] = {}

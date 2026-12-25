@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 import uuid
 
 from backend.app.core.config import settings
+from backend.app.core.json_store import load_json_dict, save_json
 from backend.app.models.audit import AuditEventSeverity, AuditEventType
 from backend.app.models.workflow import (
     ApprovalDecisionRequest,
@@ -36,7 +37,7 @@ class WorkflowService:
     """
 
     def __init__(self, db_path: Optional[Path] = None):
-        self.db_path = db_path or (settings.DB_DIR / "workflow_items.json")
+        self.db_path = db_path or (settings.resolve_path(settings.DB_DIR) / "workflow_items.json")
         self._lock = threading.RLock()
         self._ensure_storage()
 
@@ -44,9 +45,9 @@ class WorkflowService:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         if not self.db_path.exists():
             self.db_path.write_text("{}", encoding="utf-8")
-        if self.db_path == (settings.DB_DIR / "workflow_items.json"):
+        if self.db_path == (settings.resolve_path(settings.DB_DIR) / "workflow_items.json"):
             current = self._load_all()
-            if not current:
+            if not current and not settings.is_production:
                 self._seed_default_items()
 
     def _seed_default_items(self) -> None:
@@ -69,7 +70,7 @@ class WorkflowService:
                     "Unverified institutional certification: Certified by NASA"
                 ]
             ))
-            self.add_comment(it1.item_id, CommentRequest(
+            self.add_comment(it1.item_id, "apex_cloud", CommentRequest(
                 item_id=it1.item_id,
                 user_id="sarah_mgr",
                 user_name="Sarah Chen (Marketing Manager)",
@@ -124,18 +125,11 @@ class WorkflowService:
 
     def _load_all(self) -> Dict[str, dict]:
         with self._lock:
-            try:
-                content = self.db_path.read_text(encoding="utf-8").strip()
-                return json.loads(content) if content else {}
-            except Exception as e:
-                logger.error("Failed to load workflow database: %s", e)
-                return {}
+            return load_json_dict(self.db_path)
 
     def _save_all(self, data: Dict[str, dict]) -> None:
         with self._lock:
-            tmp = self.db_path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-            tmp.replace(self.db_path)
+            save_json(self.db_path, data)
 
     # -------------------------------------------------------------------------
     # 1. SUBMIT CONTENT FOR REVIEW
@@ -206,6 +200,7 @@ class WorkflowService:
             escalated_to=escalated_to,
             escalation_reason=escalation_reason,
             created_by=req.user_name,
+            created_by_id=req.user_id,
             created_at=now,
             updated_at=now
         )
@@ -248,7 +243,10 @@ class WorkflowService:
         """
         data = self._load_all()
         raw = data.get(item_id)
-        if not raw or raw.get("org_id") != org_id:
+        if not raw:
+            return None
+        norm = lambda v: str(v or "").replace("-", "_").lower()
+        if norm(raw.get("org_id")) != norm(org_id):
             return None
         return WorkflowItem(**raw)
 
@@ -264,7 +262,7 @@ class WorkflowService:
         data = self._load_all()
         results = []
         for raw in data.values():
-            if raw.get("org_id") != org_id:
+            if str(raw.get("org_id") or "").replace("-", "_").lower() != str(org_id or "").replace("-", "_").lower():
                 continue
             if brand_id and raw.get("brand_id") != brand_id:
                 continue
@@ -342,6 +340,8 @@ class WorkflowService:
         # Role Permission Check
         if req.user_role == WorkflowRole.CREATOR:
             raise PermissionError("Creators cannot request revisions. Only Managers, Reviewers, or Admins may request revisions.")
+        if item.status not in (ContentStatus.UNDER_REVIEW, ContentStatus.ESCALATED):
+            raise ValueError(f"Cannot request revision: item is '{item.status.value}', not under review.")
 
         now = datetime.now(timezone.utc).isoformat()
         prev_status = item.status
@@ -413,6 +413,11 @@ class WorkflowService:
         item = self.get_item(item_id, org_id)
         if not item:
             raise ValueError(f"Workflow item '{item_id}' not found.")
+        if item.status not in (ContentStatus.NEEDS_REVISION, ContentStatus.REJECTED):
+            raise ValueError(
+                f"Cannot submit a revision: item is '{item.status.value}'; "
+                "a revision must first be requested (or the item rejected)."
+            )
 
         now = datetime.now(timezone.utc).isoformat()
         prev_status = item.status
@@ -509,8 +514,33 @@ class WorkflowService:
         if req.user_role == WorkflowRole.CREATOR:
             raise PermissionError("Creators do not have permission to approve or reject content submissions.")
 
-        # 2. High-Risk Claim Governance Check
-        is_approval = req.decision.lower() in ("approve", "approved", "approve_with_warnings")
+        # 2. State machine: only items actually under review can be decided.
+        if item.status not in (ContentStatus.UNDER_REVIEW, ContentStatus.ESCALATED):
+            raise ValueError(
+                f"Cannot record a decision: item is '{item.status.value}', not under review."
+            )
+
+        # 3. Separation of duties: the submitter cannot decide on own work.
+        submitter_id = item.created_by_id or (item.approval_history[0].actor_id if item.approval_history else None)
+        if submitter_id and req.user_id == submitter_id:
+            raise PermissionError("Separation of duties: the submitter cannot approve or reject their own content.")
+
+        # 4. Exact decision parsing (substring matching approved "disapprove").
+        dec = str(getattr(req.decision, "value", req.decision)).strip().lower().replace(" ", "_").replace("-", "_")
+        decision_map = {
+            "approve": (ContentStatus.APPROVED, "APPROVE"),
+            "approved": (ContentStatus.APPROVED, "APPROVE"),
+            "approve_with_warnings": (ContentStatus.APPROVED_WITH_WARNINGS, "APPROVE_WITH_WARNINGS"),
+            "approved_with_warnings": (ContentStatus.APPROVED_WITH_WARNINGS, "APPROVE_WITH_WARNINGS"),
+            "reject": (ContentStatus.REJECTED, "REJECT"),
+            "rejected": (ContentStatus.REJECTED, "REJECT"),
+        }
+        if dec not in decision_map:
+            raise ValueError(f"Unknown decision '{req.decision}'. Expected approve, approve_with_warnings, or reject.")
+        target_status, action_name = decision_map[dec]
+        is_approval = target_status in (ContentStatus.APPROVED, ContentStatus.APPROVED_WITH_WARNINGS)
+
+        # 5. High-risk governance: escalated approvals need reviewer/admin.
         if is_approval and (item.status == ContentStatus.ESCALATED or item.has_high_risk_claims):
             if req.user_role not in (WorkflowRole.AUTHORISED_REVIEWER, WorkflowRole.ADMINISTRATOR):
                 raise PermissionError(
@@ -520,20 +550,6 @@ class WorkflowService:
 
         now = datetime.now(timezone.utc).isoformat()
         prev_status = item.status
-
-        # Determine target status
-        dec_lower = req.decision.lower()
-        if "warning" in dec_lower:
-            target_status = ContentStatus.APPROVED_WITH_WARNINGS
-            action_name = "APPROVE_WITH_WARNINGS"
-        elif "approve" in dec_lower:
-            target_status = ContentStatus.APPROVED
-            action_name = "APPROVE"
-        elif "reject" in dec_lower:
-            target_status = ContentStatus.REJECTED
-            action_name = "REJECT"
-        else:
-            raise ValueError(f"Unknown decision '{req.decision}'. Expected approve, approve_with_warnings, or reject.")
 
         item.status = target_status
         item.assigned_reviewer = req.user_name

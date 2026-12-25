@@ -46,6 +46,52 @@ class Settings(BaseSettings):
 
     ALLOWED_ORIGINS: str = Field(default="*", description="Comma-separated list of allowed CORS origins")
 
+    # Auth / demo hardening. Header-based identity (X-User-Id/X-Org-Id) and the
+    # seeded demo admin are development conveniences: they are OFF in
+    # production unless explicitly enabled here.
+    AUTH_SECRET_KEY: Optional[str] = Field(default=None, description="Session signing secret (preferred)")
+    JWT_SECRET_KEY: Optional[str] = Field(default=None, description="Session signing secret (alias, used by render.yaml)")
+    ENABLE_DEMO_USER: Optional[bool] = Field(default=None, description="Seed demo@sanket.ai; default: on outside production, off in production")
+    DEMO_USER_PASSWORD: Optional[str] = Field(default=None, description="Override demo account password")
+    ALLOW_HEADER_AUTH: Optional[bool] = Field(default=None, description="Trust X-User-* identity headers; default: on outside production, off in production")
+    PBKDF2_ITERATIONS: int = Field(default=600_000, description="PBKDF2-HMAC-SHA256 iterations for new password hashes")
+
+    @property
+    def is_production(self) -> bool:
+        return self.ENVIRONMENT.strip().lower() in ("production", "prod")
+
+    @property
+    def demo_user_enabled(self) -> bool:
+        if self.ENABLE_DEMO_USER is not None:
+            return self.ENABLE_DEMO_USER
+        return not self.is_production
+
+    @property
+    def header_auth_enabled(self) -> bool:
+        if self.ALLOW_HEADER_AUTH is not None:
+            return self.ALLOW_HEADER_AUTH
+        return not self.is_production
+
+    @property
+    def auth_secret(self) -> Optional[str]:
+        for val in (self.AUTH_SECRET_KEY, self.JWT_SECRET_KEY):
+            if val and val.strip():
+                return val.strip()
+        return None
+
+    @property
+    def cors_origins(self) -> List[str]:
+        raw = (self.ALLOWED_ORIGINS or "*").strip()
+        if raw == "*":
+            # Wildcard is only acceptable outside production.
+            return ["*"] if not self.is_production else []
+        return [o.strip() for o in raw.split(",") if o.strip()]
+
+    def resolve_path(self, path: Path) -> Path:
+        """Resolve a configured path against BASE_DIR, not the process CWD."""
+        path = Path(path)
+        return path if path.is_absolute() else (self.BASE_DIR / path)
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
@@ -53,6 +99,11 @@ class Settings(BaseSettings):
     )
 
     def init_directories(self) -> None:
+        # Normalise every configured directory to an absolute path anchored
+        # at BASE_DIR so behaviour does not depend on the launch directory.
+        for attr in ("DATA_DIR", "STORAGE_DIR", "UPLOADS_DIR", "GUIDELINES_DIR",
+                     "STATIC_DIR", "DB_DIR", "BACKUP_DIR"):
+            object.__setattr__(self, attr, self.resolve_path(getattr(self, attr)))
         for path in [self.DATA_DIR, self.STORAGE_DIR, self.UPLOADS_DIR, self.GUIDELINES_DIR, self.DB_DIR, self.BACKUP_DIR]:
             path.mkdir(parents=True, exist_ok=True)
 

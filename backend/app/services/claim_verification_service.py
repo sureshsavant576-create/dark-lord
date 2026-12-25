@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from backend.app.core.config import settings
+from backend.app.core.json_store import load_json_dict, save_json
 from backend.app.models.claim_verification import (
     ClaimClassification,
     ClaimRiskLevel,
@@ -430,27 +431,37 @@ class ClaimVerificationEngine:
 
     def record_human_decision(self, decision_in: HumanClaimReviewDecision) -> Dict[str, Any]:
         """
-        Records an authorized human reviewer's binding sign-off or rejection of a high-risk claim.
+        Records an authorized human reviewer's binding sign-off or rejection.
+        The decision is validated and persisted (previously it was echoed
+        back and discarded, with any decision string accepted).
         """
-        return {
+        decision = str(decision_in.decision).strip().upper()
+        if decision not in ("APPROVED", "REJECTED", "EXEMPTED_WITH_STIPULATIONS"):
+            raise ValueError(
+                f"Unknown decision '{decision_in.decision}'. Expected APPROVED, "
+                "REJECTED, or EXEMPTED_WITH_STIPULATIONS."
+            )
+        if not (decision_in.notes or "").strip():
+            raise ValueError("A justification note is mandatory for claim sign-off.")
+        record = {
             "finding_id": decision_in.finding_id,
             "status": "RECORDED",
-            "decision": decision_in.decision,
+            "decision": decision,
             "authorized_reviewer": f"{decision_in.reviewer_name} ({decision_in.reviewer_role})",
+            "evidence_file_or_memo": decision_in.evidence_file_or_memo,
             "notes": decision_in.notes,
-            "recorded_at": datetime.now(timezone.utc).isoformat()
+            "recorded_at": datetime.now(timezone.utc).isoformat(),
         }
+        decisions_path = self.db_path.parent / "claim_human_decisions.json"
+        decisions = load_json_dict(decisions_path)
+        decisions[decision_in.finding_id] = record
+        save_json(decisions_path, decisions)
+        return record
 
     def _save_report(self, report: ClaimVerificationReport) -> None:
-        try:
-            content = self.db_path.read_text(encoding="utf-8").strip()
-            data = json.loads(content) if content else {}
-            data[report.report_id] = report.model_dump()
-            temp = self.db_path.with_suffix(".tmp")
-            temp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-            temp.replace(self.db_path)
-        except Exception as e:
-            logger.error("Failed to save claim verification report: %s", e)
+        data = load_json_dict(self.db_path)
+        data[report.report_id] = report.model_dump()
+        save_json(self.db_path, data)
 
     def list_reports(self, org_id: Optional[str] = None, brand_id: Optional[str] = None) -> List[ClaimVerificationReport]:
         try:

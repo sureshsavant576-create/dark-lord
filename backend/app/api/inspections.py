@@ -10,6 +10,8 @@ from backend.app.core.auth import (
     UserContext,
     UserRole,
     get_current_user,
+    require_identified_user,
+    verify_tenant_access,
     verify_can_access_report,
     verify_can_clear_reports,
     verify_can_delete_report,
@@ -31,12 +33,14 @@ router = APIRouter(tags=["Content Inspection & Governance"])
 @router.post("/inspect/prefilter-colors/{brand_id}")
 async def prefilter_poster_colors(
     brand_id: str,
-    file: UploadFile = File(...)
+    file: UploadFile = File(...),
+    user: UserContext = Depends(require_identified_user)
 ):
     settings.init_directories()
     brand = brand_service.get_brand_profile(brand_id)
     if not brand:
         raise HTTPException(status_code=404, detail=f"Brand '{brand_id}' not found.")
+    verify_tenant_access(user, getattr(brand, "org_id", None) or getattr(brand, "owner_id", None) or "default-org")
 
     if not file.filename:
         raise HTTPException(status_code=400, detail="Image file required for color pre-filtering.")
@@ -70,7 +74,8 @@ from backend.app.services.preflight_service import preflight_scanner_service
 async def preflight_scan_creative(
     file: Optional[UploadFile] = File(default=None),
     image_url: Optional[str] = Form(default=None),
-    brand_id: Optional[str] = Form(default=None)
+    brand_id: Optional[str] = Form(default=None),
+    user: UserContext = Depends(require_identified_user)
 ):
     settings.init_directories()
     target_path = None
@@ -261,7 +266,8 @@ from backend.app.services.remediation_service import creative_remediation_servic
 @router.post("/inspect/{brand_id}/copilot-chat", response_model=CopilotChatResponse)
 async def chat_with_brand_copilot(
     brand_id: str,
-    payload: CopilotChatRequest
+    payload: CopilotChatRequest,
+    user: UserContext = Depends(require_identified_user)
 ):
     try:
         payload.brand_id = brand_id
@@ -276,7 +282,8 @@ async def chat_with_brand_copilot(
 @router.post("/inspect/{brand_id}/copilot-action")
 async def handle_copilot_action(
     brand_id: str,
-    payload: CopilotActionRequest
+    payload: CopilotActionRequest,
+    user: UserContext = Depends(require_identified_user)
 ):
     try:
         payload.brand_id = brand_id
@@ -296,7 +303,8 @@ class StageReviewPayload(BaseModel):
 @router.post("/inspect/{brand_id}/copilot-stage-review", response_model=CopilotStagedReview)
 async def stage_copilot_review(
     brand_id: str,
-    payload: StageReviewPayload
+    payload: StageReviewPayload,
+    user: UserContext = Depends(require_identified_user)
 ):
     try:
         return brand_copilot_service.stage_review(
@@ -313,7 +321,8 @@ async def stage_copilot_review(
 async def auto_remediate_creative(
     brand_id: str,
     file: Optional[UploadFile] = File(default=None),
-    image_url: Optional[str] = Form(default=None)
+    image_url: Optional[str] = Form(default=None),
+    user: UserContext = Depends(require_identified_user)
 ):
     settings.init_directories()
     target_path = None
@@ -350,7 +359,8 @@ async def auto_remediate_creative(
 @router.post("/inspect/{brand_id}/remediation-decision")
 async def handle_remediation_decision(
     brand_id: str,
-    payload: RemediationDecisionRequest
+    payload: RemediationDecisionRequest,
+    user: UserContext = Depends(require_identified_user)
 ):
     try:
         payload.brand_id = brand_id

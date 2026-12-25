@@ -204,7 +204,8 @@ def get_supabase_rls_schema():
 @router.post("/seed")
 def seed_enterprise_knowledge_base(
     org_id: str = Query(default="org-apex-cloud"),
-    brand_id: str = Query(default="apex-cloud")
+    brand_id: str = Query(default="apex-cloud"),
+    user: UserContext = Depends(get_current_user)
 ):
     """
     Pre-seeds an enterprise knowledge base covering all 10 mandated categories:
@@ -212,6 +213,9 @@ def seed_enterprise_knowledge_base(
     approved promotional claims with evidence, approved terminology, official logos/assets,
     approved reference designs, prohibited messaging, and policy exceptions.
     """
+    verify_tenant_access(user, org_id)
+    if user.role not in (AuthUserRole.ADMIN, AuthUserRole.COMPLIANCE_LEAD):
+        raise HTTPException(status_code=403, detail="Seeding the knowledge base requires Admin or Compliance Lead.")
     count = knowledge_service.seed_enterprise_knowledge_base(org_id=org_id, brand_id=brand_id)
     all_items = knowledge_service.list_items(org_id=org_id, brand_id=brand_id, active_only=False)
     return {

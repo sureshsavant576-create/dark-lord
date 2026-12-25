@@ -82,7 +82,9 @@ def test_end_to_end_onboarding_and_inspection_flow():
     }
 
     from backend.app.core.auth import auth_service
-    lead_token = auth_service.create_session_token("e2e-lead", "compliance_lead", "default-org")
+    from tests.auth_helpers import make_user_token
+    from backend.app.core.auth import UserRole
+    lead_token = make_user_token(UserRole.COMPLIANCE_LEAD, "default-org", "api-lead")
     res_review = client.post(
         f"/api/v1/reports/{inspection_id}/review",
         json=review_payload,

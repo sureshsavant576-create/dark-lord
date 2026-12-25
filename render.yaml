@@ -1,6 +1,21 @@
+# Sanket AI — Render Blueprint (two web services).
+#
+# Known platform limits (read before deploying):
+# 1. Ephemeral disk: without a paid persistent disk (or Supabase configured),
+#    everything under data/ — local JSON DBs, uploads, audit logs, and the
+#    generated .auth_secret — is LOST on every restart/redeploy. Set
+#    JWT_SECRET_KEY (below) and configure Supabase for any real deployment.
+# 2. No Tesseract binary: Render's native Python runtime cannot apt-install
+#    tesseract-ocr, so OCR uses the bundled RapidOCR (ONNX) fallback. It
+#    works (~3s/image); use Docker + Tesseract for faster/better OCR.
+# 3. Demo account: disabled automatically in production
+#    (ENVIRONMENT=production below; ENABLE_DEMO_USER=false pinned too).
+# 4. Model IDs below mirror backend/app/core/config.py defaults. Verify they
+#    exist on your Gemini/Groq accounts; provider model catalogs change.
+
 services:
   # ---------------------------------------------------------------------------
-  # Backend API Service (Python + FastAPI + Gemini API + Groq API + Supabase)
+  # Backend API (Python + FastAPI; also serves the static dashboard at /)
   # ---------------------------------------------------------------------------
   - type: web
     name: sanket-ai-backend
@@ -13,6 +28,11 @@ services:
         value: 3.11.9
       - key: ENVIRONMENT
         value: production
+      - key: ENABLE_DEMO_USER
+        value: "false"
+      - key: ALLOW_HEADER_AUTH
+        value: "false"
+      # Required in production; generate a long random value in the dashboard.
       - key: JWT_SECRET_KEY
         sync: false
       - key: GEMINI_API_KEY
@@ -20,9 +40,11 @@ services:
       - key: GROQ_API_KEY
         sync: false
       - key: DEFAULT_TEXT_MODEL
-        value: "gemini-3.5-flash"
+        value: "gemini-3.1-flash-lite"
       - key: DEFAULT_VISION_MODEL
-        value: "gemini-3.5-flash"
+        value: "gemini-3.1-flash-lite"
+      - key: GEMINI_MODEL
+        value: "gemini-3.1-flash-lite"
       - key: GROQ_VISION_MODEL
         value: "qwen/qwen3.8-27b"
       - key: GROQ_TEXT_MODEL
@@ -41,14 +63,17 @@ services:
         value: "70.0"
 
   # ---------------------------------------------------------------------------
-  # Frontend Application (Next.js + React Dashboard)
+  # Frontend (Next.js + React; proxies /api/v1 to the backend via rewrites
+  # in frontend/next.config.js, so the browser only talks to this origin)
   # ---------------------------------------------------------------------------
   - type: web
     name: sanket-ai-frontend
     runtime: node
     rootDir: frontend
-    buildCommand: npm install && npm run build
-    startCommand: npm run start -- -p $PORT
+    buildCommand: npm ci && npm run build
+    # Call next directly so Render's $PORT is the only port flag.
+    startCommand: npx next start -p $PORT
+    healthCheckPath: /
     envVars:
       - key: NODE_VERSION
         value: 20.10.0

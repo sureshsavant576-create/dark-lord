@@ -1,7 +1,7 @@
 from __future__ import annotations
 from typing import Optional
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel
 
 from backend.app.core.auth import (
     UserContext,
@@ -57,17 +57,17 @@ def register(
     authorization: Optional[str] = Header(default=None)
 ):
     assigned_role = request.role or UserRole.DEVELOPER
-    if assigned_role in (UserRole.ADMIN, "admin"):
+    if assigned_role in (UserRole.ADMIN, UserRole.COMPLIANCE_LEAD):
         is_admin_creator = False
         if authorization and authorization.startswith("Bearer "):
             token = authorization.split("Bearer ", 1)[1].strip()
             ctx = auth_service.verify_token(token)
-            if ctx and ctx.role == UserRole.ADMIN:
+            if ctx and ctx.role == UserRole.ADMIN and ctx.org_id == (request.org_id or "default-org"):
                 is_admin_creator = True
         if not is_admin_creator:
             raise HTTPException(
                 status_code=403,
-                detail="Forbidden: Administrative accounts cannot be self-registered. Only an active Administrator can assign the admin role."
+                detail="Forbidden: Admin/Compliance Lead accounts cannot be self-registered. Register a company, accept a team invitation, or ask your org admin."
             )
 
     record = auth_service.register_user(

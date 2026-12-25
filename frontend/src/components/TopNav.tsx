@@ -5,7 +5,7 @@ import Link from "next/link";
 import { api } from "@/lib/api";
 
 interface TopNavProps {
-  active: "home" | "company" | "check";
+  active: "home" | "company" | "check" | "approvals" | "audit";
   onAuthChange?: () => void;
 }
 
@@ -72,18 +72,6 @@ export default function TopNav({ active, onAuthChange }: TopNavProps) {
     }
   }
 
-  async function handleQuickDemoLogin() {
-    setErrorMsg("");
-    setLoading(true);
-    try {
-      const res = await api.login("demo@sanket.ai", "DemoJudge2026!");
-      saveAuthSession(res);
-    } catch (err: any) {
-      setErrorMsg(err?.message || "Demo login failed");
-    } finally {
-      setLoading(false);
-    }
-  }
 
   async function handleRegisterCompany(e: React.FormEvent) {
     e.preventDefault();
@@ -146,14 +134,48 @@ export default function TopNav({ active, onAuthChange }: TopNavProps) {
     }
   }
 
-  const navItems: Array<{ key: "home" | "company" | "check"; href: string; num: string; label: string }> = [
+  const navItems: Array<{ key: TopNavProps["active"]; href: string; num: string; label: string }> = [
     { key: "home", href: "/", num: "01", label: "Home" },
     { key: "company", href: "/company", num: "02", label: "Company Vibes" },
     { key: "check", href: "/check", num: "03", label: "Developer Check" },
+    { key: "approvals", href: "/approvals", num: "04", label: "Approvals" },
+    { key: "audit", href: "/audit", num: "05", label: "Audit Logs" },
   ];
 
   return (
     <>
+      <header className="sticky top-0 z-40 border-b border-slate-800/80 bg-[#090d16]/90 backdrop-blur">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-5 py-3">
+          <Link href="/" className="text-sm font-bold tracking-tight text-white">
+            Sanket <span className="text-indigo-400">AI</span>
+          </Link>
+          <nav className="flex flex-wrap items-center gap-1" aria-label="Primary">
+            {navItems.map((item) => (
+              <Link
+                key={item.key}
+                href={item.href}
+                aria-current={active === item.key ? "page" : undefined}
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                  active === item.key
+                    ? "bg-indigo-600 text-white"
+                    : "text-slate-300 hover:bg-slate-800 hover:text-white"
+                }`}
+              >
+                <span className="mr-1 font-mono text-[10px] opacity-70">{item.num}</span>
+                {item.label}
+              </Link>
+            ))}
+          </nav>
+          <button
+            type="button"
+            onClick={() => { setSwitchMode(false); setModalOpen(true); }}
+            className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-800"
+          >
+            {signedIn ? `${sessionOrg} · ${sessionRole || "User"}` : "Sign In / Register"}
+          </button>
+        </div>
+      </header>
+
 
       {modalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
@@ -207,45 +229,6 @@ export default function TopNav({ active, onAuthChange }: TopNavProps) {
             ) : (
               /* Unauthenticated / Switch Account View */
               <div>
-                {/* 1-Click Demo Login Bar & Credentials Display */}
-                <div className="mb-4 rounded-xl border border-indigo-500/40 bg-indigo-950/50 p-3.5 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <div>
-                      <div className="text-xs font-semibold text-indigo-200">Demo Account Credentials</div>
-                      <div className="text-[11px] text-indigo-400/80 font-mono">apex-cloud &middot; Administrator</div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={handleQuickDemoLogin}
-                      disabled={loading}
-                      className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 transition shadow-sm"
-                    >
-                      {loading ? "Signing in..." : "⚡ 1-Click Demo Sign In →"}
-                    </button>
-                  </div>
-                  <div className="rounded-lg bg-slate-950/70 p-2.5 font-mono text-xs text-slate-300 space-y-1.5 border border-slate-800/60">
-                    <div className="flex justify-between items-center">
-                      <span className="text-slate-500 text-[11px]">Email:</span>
-                      <code className="text-indigo-300 font-semibold select-all">demo@sanket.ai</code>
-                    </div>
-                    <div className="flex justify-between items-center">
-                      <span className="text-slate-500 text-[11px]">Password:</span>
-                      <code className="text-indigo-300 font-semibold select-all">DemoJudge2026!</code>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEmail("demo@sanket.ai");
-                      setPassword("DemoJudge2026!");
-                      setTab("login");
-                    }}
-                    className="w-full text-center text-xs text-indigo-300 hover:text-indigo-200 font-medium underline py-0.5"
-                  >
-                    Auto-fill credentials into form &darr;
-                  </button>
-                </div>
-
                 {/* Tabs */}
                 <div className="mb-4 flex gap-1 rounded-xl bg-slate-950 p-1">
                   <button

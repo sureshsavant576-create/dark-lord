@@ -1,9 +1,10 @@
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from backend.app.ai.gateway import ai_gateway
 from backend.app.core.config import settings
+from backend.app.core.auth import UserContext, UserRole, require_authenticated_user
 
 router = APIRouter(tags=["System"])
 
@@ -46,7 +47,8 @@ def get_providers_status() -> Dict[str, Any]:
 
 
 class TestGroqRequest(BaseModel):
-    api_key: Optional[str] = None
+    # No caller-supplied API keys: the server must not be usable as a proxy
+    # for arbitrary keys/prompts, and must not echo key fragments.
     prompt: Optional[str] = "Verify Groq API connectivity for Sanket AI Brand Governance."
 
 
@@ -54,7 +56,7 @@ class TestGroqRequest(BaseModel):
 @router.get("/test-groq")
 @router.post("/system/test-groq")
 @router.get("/system/test-groq")
-async def test_groq_connectivity(req: Optional[TestGroqRequest] = None) -> Dict[str, Any]:
+async def test_groq_connectivity(req: Optional[TestGroqRequest] = None, user: UserContext = Depends(require_authenticated_user)) -> Dict[str, Any]:
     """
     Tests live Groq API connectivity with the backend.
     Checks model response, latency, and handles timeouts, rate limits, and authentication errors.
@@ -71,7 +73,7 @@ async def test_groq_connectivity(req: Optional[TestGroqRequest] = None) -> Dict[
             "message": "The 'groq' Python library is not installed in the environment."
         }
 
-    key_to_use = (req.api_key.strip() if req and req.api_key else None) or (settings.GROQ_API_KEY.strip() if settings.GROQ_API_KEY else None)
+    key_to_use = settings.GROQ_API_KEY.strip() if settings.GROQ_API_KEY else None
 
     if not key_to_use:
         return {
@@ -119,7 +121,6 @@ async def test_groq_connectivity(req: Optional[TestGroqRequest] = None) -> Dict[
                             "model_tested": model_name,
                             "latency_ms": round(elapsed_ms, 1),
                             "test_response": response.choices[0].message.content.strip(),
-                            "key_masked": f"{key_to_use[:6]}...{key_to_use[-4:]}" if len(key_to_use) > 10 else "***"
                         }
                 except RateLimitError as rl_err:
                     return {
@@ -165,7 +166,7 @@ async def test_groq_connectivity(req: Optional[TestGroqRequest] = None) -> Dict[
 
 
 @router.post("/test-gemini")
-async def test_gemini_connection():
+async def test_gemini_connection(user: UserContext = Depends(require_authenticated_user)):
     """
     Tests live Google Gemini API connectivity for Brand DNA, guideline interpretation,
     and visual analysis without exposing API secrets.
@@ -218,7 +219,7 @@ async def test_gemini_connection():
 
 
 @router.get("/test-supabase")
-async def test_supabase_connection():
+async def test_supabase_connection(user: UserContext = Depends(require_authenticated_user)):
     """
     Tests live Supabase Auth, REST schema/tables, and Storage bucket readiness
     without exposing API secrets or service keys.

@@ -79,8 +79,8 @@ class OpenCVAnalyzer:
             gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
             luminance_mean = round(float(np.mean(gray)) / 255.0, 3)
 
-            # 5. WCAG Contrast Ratio between dark and light regions
-            wcag_contrast = self._compute_wcag_contrast_cv2(gray)
+            # 5. WCAG Contrast Ratio between background and foreground regions
+            wcag_contrast = self._compute_wcag_contrast_cv2(img_bgr)
             wcag_compliant = wcag_contrast >= 4.5  # Standard WCAG AA threshold for normal text
 
             # 6. Logo contour and clear space estimation
@@ -125,11 +125,16 @@ class OpenCVAnalyzer:
         return f"Custom ({w}x{h})"
 
     def _extract_dominant_colors_cv2(self, img_bgr: np.ndarray, k: int = 4) -> List[str]:
-        # Resize to 120x120 for swift K-Means processing
-        small = cv2.resize(img_bgr, (120, 120), interpolation=cv2.INTER_AREA)
+        # Resize preserving aspect ratio (max side 120) for swift K-Means.
+        h0, w0 = img_bgr.shape[:2]
+        scale = 120.0 / max(h0, w0, 1)
+        small = cv2.resize(img_bgr, (max(1, round(w0 * scale)), max(1, round(h0 * scale))),
+                           interpolation=cv2.INTER_AREA) if scale < 1 else img_bgr
         pixels = small.reshape(-1, 3).astype(np.float32)
-
-        criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 15, 1.0)
+        # Seeded RNG so the same image always yields the same palette
+        # (unseeded KMEANS_PP_CENTERS is randomised per run).
+        criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 50, 0.2)
+        cv2.setRNGSeed(42)
         _, labels, centers = cv2.kmeans(pixels, k, None, criteria, 3, cv2.KMEANS_PP_CENTERS)
 
         # Count frequencies
@@ -138,9 +143,12 @@ class OpenCVAnalyzer:
 
         hex_colors = []
         for idx in sorted_indices:
+            if counts[idx] == 0:
+                continue
             b, g, r = centers[idx].astype(int)
             hex_code = f"#{r:02X}{g:02X}{b:02X}"
-            hex_colors.append(hex_code)
+            if hex_code not in hex_colors:
+                hex_colors.append(hex_code)
 
         return hex_colors
 
@@ -154,27 +162,74 @@ class OpenCVAnalyzer:
         edge_pixels = int(np.count_nonzero(edges))
         edge_density = round(edge_pixels / max(total_pixels, 1), 3)
 
-        # Whitespace estimation via Otsu threshold
-        _, thresh = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-        white_pixels = int(np.count_nonzero(thresh == 255))
-        whitespace_ratio = round(white_pixels / max(total_pixels, 1), 3)
+        # Negative-space estimation: proportion of pixels close to the
+        # canvas background colour (median of the border). Otsu "white
+        # pixels" reported a solid red/black poster as ~100% whitespace.
+        border = np.concatenate([
+            img_bgr[0, :, :], img_bgr[-1, :, :], img_bgr[:, 0, :], img_bgr[:, -1, :]
+        ]).astype(np.float32)
+        # Most common border colour (per-channel median invents a colour
+        # that may not exist, e.g. gray on a half-black/half-white canvas).
+        quantised = (border // 16).astype(np.int32)
+        keys = quantised[:, 0] * 256 + quantised[:, 1] * 16 + quantised[:, 2]
+        bg = border[keys == np.bincount(keys).argmax()].mean(axis=0)
+        dist = np.sqrt(np.sum((img_bgr.astype(np.float32) - bg) ** 2, axis=2))
+        whitespace_ratio = round(float(np.count_nonzero(dist <= 32.0)) / max(total_pixels, 1), 3)
 
         return whitespace_ratio, edge_density
 
-    def _compute_wcag_contrast_cv2(self, gray: np.ndarray) -> float:
+    def _compute_wcag_contrast_cv2(self, img_bgr: np.ndarray) -> float:
         """
-        Calculates relative luminance contrast ratio according to W3C WCAG 2.1:
-        (L1 + 0.05) / (L2 + 0.05)
+        Estimates text/background contrast according to W3C WCAG 2.1:
+        (L1 + 0.05) / (L2 + 0.05).
+
+        The background is the largest colour cluster. Foreground candidates
+        are significant non-background clusters (text, marks, accent blocks).
+        The reported value is the lowest candidate contrast, so a low
+        contrast text colour is not masked by a high contrast accent block.
+        A percentile method reported 1.0 for sparse white text on a dark
+        poster because both percentiles landed on the background.
         """
-        p10 = float(np.percentile(gray, 10)) / 255.0
-        p90 = float(np.percentile(gray, 90)) / 255.0
+        if img_bgr.ndim == 2:
+            img_bgr = cv2.cvtColor(img_bgr, cv2.COLOR_GRAY2BGR)
+        # Downsample for speed while preserving colour clusters.
+        h0, w0 = img_bgr.shape[:2]
+        # Stride-sample instead of resizing: interpolation invents blended
+        # colours that then look like low-contrast foreground clusters.
+        step = max(1, int(max(h0, w0) / 480))
+        small = img_bgr[::step, ::step]
+        pixels = small.reshape(-1, 3).astype(np.float32)  # BGR
+        quantised = (pixels // 16).astype(np.int32)
+        keys = quantised[:, 0] * 256 + quantised[:, 1] * 16 + quantised[:, 2]
+        unique, counts = np.unique(keys, return_counts=True)
+        order = np.argsort(counts)[::-1]
+        total = len(pixels)
 
-        # Relative luminance approximation from sRGB
-        l_dark = p10 ** 2.2
-        l_light = p90 ** 2.2
+        def cluster_colour(key: int) -> np.ndarray:
+            return pixels[keys == key].mean(axis=0)  # BGR mean
 
-        contrast = (l_light + 0.05) / (l_dark + 0.05)
-        return round(float(contrast), 2)
+        def luminance(bgr: np.ndarray) -> float:
+            def linearise(c: float) -> float:
+                c = float(c) / 255.0
+                return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+            b, g, r = bgr
+            return 0.2126 * linearise(r) + 0.7152 * linearise(g) + 0.0722 * linearise(b)
+
+        bg = cluster_colour(int(unique[order[0]]))
+        bg_lum = luminance(bg)
+        contrasts = []
+        for idx in order[1:12]:
+            share = counts[idx] / total
+            if share < 0.003 or share > 0.5:
+                continue
+            colour = cluster_colour(int(unique[idx]))
+            if float(np.sqrt(np.sum((colour - bg) ** 2))) <= 24.0:
+                continue  # anti-aliasing / near-background shading
+            lum = luminance(colour)
+            contrasts.append((max(bg_lum, lum) + 0.05) / (min(bg_lum, lum) + 0.05))
+        if not contrasts:
+            return 1.0
+        return round(float(min(contrasts)), 2)
 
     def _check_logo_clear_space(
         self,
@@ -219,8 +274,9 @@ class OpenCVAnalyzer:
 
             for cnt in contours:
                 area = cv2.contourArea(cnt)
-                # Logo candidates typically occupy 400 to 25,000 pixels
-                if 400 < area < 25000:
+                # Logo candidates: 0.05%..10% of canvas (absolute pixel
+                # bounds broke on small thumbnails and large posters).
+                if max(50.0, 0.0005 * h * w) < area < 0.10 * h * w:
                     bx, by, bw, bh = cv2.boundingRect(cnt)
                     # Global coordinates
                     gx = x1 + bx

@@ -445,7 +445,7 @@ class AccessibilityChecker:
     def _check_text_visibility(self, image_path: Path) -> Tuple[float, float, bool]:
         img_bgr = cv2.imread(str(image_path))
         if img_bgr is None:
-            return 0.0, 1.0, True
+            return 0.0, 0.0, False
 
         gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
         # Compute local standard deviation (clutter index)
@@ -459,7 +459,7 @@ class AccessibilityChecker:
     def _measure_font_sizes(self, image_path: Path) -> Tuple[Optional[int], Optional[int], bool]:
         img_bgr = cv2.imread(str(image_path))
         if img_bgr is None:
-            return None, None, True
+            return None, None, False
 
         gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
         # Otsu thresholding to find candidate text glyph contours
@@ -474,7 +474,7 @@ class AccessibilityChecker:
                 heights.append(h)
 
         if not heights:
-            return 16, 24, True  # Default baseline legible estimate
+            return None, None, False  # no glyphs measured => cannot claim legible
 
         min_font = int(np.percentile(heights, 10))
         max_font = int(np.percentile(heights, 90))
@@ -488,7 +488,7 @@ class AccessibilityChecker:
         """
         img_bgr = cv2.imread(str(image_path))
         if img_bgr is None:
-            return True, "No image to simulate"
+            return False, "No image to simulate"
 
         # Downsample for swift simulation
         small = cv2.resize(img_bgr, (100, 100))

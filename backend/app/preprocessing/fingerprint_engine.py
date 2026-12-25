@@ -53,16 +53,19 @@ def extract_visual_fingerprint(image_path: Path) -> VisualVectorFingerprint:
         width, height = img.size
         aspect_ratio = round(width / max(1, height), 2)
 
-        thumb = img.resize((256, 256), Image.Resampling.BILINEAR)
+        scale = 256.0 / max(width, height, 1)
+        thumb = img.resize((max(1, round(width * scale)), max(1, round(height * scale))),
+                           Image.Resampling.BILINEAR) if scale < 1 else img
         arr = np.array(thumb, dtype=np.float32)
 
         luminance = (arr[:, :, 0] * 0.299 + arr[:, :, 1] * 0.587 + arr[:, :, 2] * 0.114) / 255.0
         lum_mean = float(np.mean(luminance))
         lum_contrast = float(np.std(luminance))
 
+        padded = np.pad(luminance, 1, mode="edge")
         laplacian = (
-            np.roll(luminance, 1, axis=0) + np.roll(luminance, -1, axis=0) +
-            np.roll(luminance, 1, axis=1) + np.roll(luminance, -1, axis=1) -
+            padded[:-2, 1:-1] + padded[2:, 1:-1] +
+            padded[1:-1, :-2] + padded[1:-1, 2:] -
             4 * luminance
         )
         edge_energy = float(np.var(laplacian))
@@ -70,7 +73,7 @@ def extract_visual_fingerprint(image_path: Path) -> VisualVectorFingerprint:
 
         local_grad = np.abs(np.gradient(luminance)[0]) + np.abs(np.gradient(luminance)[1])
         flat_pixels = np.sum(local_grad < 0.04)
-        whitespace_ratio = round(float(flat_pixels / (256 * 256)), 3)
+        whitespace_ratio = round(float(flat_pixels / max(1, luminance.size)), 3)
 
         color_res = extract_color_palette(image_path)
         dominant_hex = color_res.dominant_color.hex_code
@@ -177,7 +180,9 @@ def compute_biometric_vector_match(
     elif text_fp:
         composite = copy_score
     else:
-        composite = 100.0
+        # Nothing measured => no match can be claimed.
+        composite = 0.0
+        divergent.append("No visual or text fingerprint available to compare.")
 
     return BiometricVectorMatchResult(
         color_dna_score=round(color_score, 1),

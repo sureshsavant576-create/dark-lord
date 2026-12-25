@@ -1,6 +1,7 @@
 "use client";
+/* eslint-disable @next/next/no-img-element -- images are user uploads, blob previews, or backend-served files with unknown dimensions/hosts, so next/image optimization does not apply */
 
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import TopNav from "@/components/TopNav";
 import { api } from "@/lib/api";
@@ -27,11 +28,12 @@ export default function CompanyVibesPage() {
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState("");
 
-  async function refreshBrands() {
+  const refreshBrands = useCallback(async () => {
     const list = await api.listBrands().catch(() => []);
-    setBrands(Array.isArray(list) ? list : []);
-    return Array.isArray(list) ? list : [];
-  }
+    const arr = Array.isArray(list) ? list : [];
+    setBrands(arr);
+    return arr;
+  }, []);
 
   useEffect(() => {
     refreshBrands().then((list) => {
@@ -44,7 +46,9 @@ export default function CompanyVibesPage() {
         if (omni) selectBrand(omni.brand_id, list);
       }
     });
-  }, []);
+    // selectBrand only uses state setters plus the explicit list argument here.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refreshBrands]);
 
   function selectBrand(id: string, brandSource = brands) {
     setSelectedId(id);

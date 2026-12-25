@@ -10,6 +10,7 @@ import uuid
 from backend.app.ai.base import ContentAnalysisRequest, ProviderStatus
 from backend.app.ai.gateway import ai_gateway
 from backend.app.core.config import settings
+from backend.app.core.json_store import load_json_dict, save_json
 from backend.app.models.brand import BrandProfile
 from backend.app.models.inspection import (
     FindingCategory,
@@ -36,7 +37,7 @@ logger = logging.getLogger(__name__)
 class InspectionService:
 
     def __init__(self, db_path: Optional[Path] = None, brand_svc: Optional[BrandService] = None):
-        self.db_path = db_path or (settings.DB_DIR / "inspection_reports.json")
+        self.db_path = db_path or (settings.resolve_path(settings.DB_DIR) / "inspection_reports.json")
         self.brand_service = brand_svc or brand_service
         self._lock = threading.RLock()
         self._ensure_db()
@@ -48,18 +49,11 @@ class InspectionService:
 
     def _load_all(self) -> Dict[str, dict]:
         with self._lock:
-            try:
-                content = self.db_path.read_text(encoding="utf-8").strip()
-                return json.loads(content) if content else {}
-            except Exception as exc:
-                logger.error("Error reading inspection reports db: %s", exc)
-                return {}
+            return load_json_dict(self.db_path)
 
     def _save_all(self, data: Dict[str, dict]) -> None:
         with self._lock:
-            temp_path = self.db_path.with_suffix(".tmp")
-            temp_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
-            temp_path.replace(self.db_path)
+            save_json(self.db_path, data)
 
     def get_report(self, inspection_id: str) -> Optional[InspectionReport]:
         data = self._load_all()
@@ -330,6 +324,8 @@ class InspectionService:
         # Check Knowledge Base Approved Promotional Claims with Evidence
         if text_content and approved_claims:
             for claim in approved_claims:
+                if claim.get("expired"):
+                    continue
                 c_text = claim.get("claim_text", "")
                 if c_text and c_text.lower() in text_content.lower():
                     matching_chars.append(f"Verified promotional claim: '{c_text}' (Evidence: {claim.get('evidence_source')})")
@@ -577,6 +573,14 @@ class InspectionService:
                         suggested_correction=f"Add the official {brand.brand_name} logo in accordance with brand guidelines."
                     ))
 
+        # det_score can be reduced inside the AI branch (logo check) after
+        # overall_score was blended; recompute so reported scores agree.
+        det_score = max(0.0, min(100.0, round(det_score, 1)))
+        if ai_score is not None:
+            overall_score = round((det_score * 0.45) + (float(ai_score) * 0.55), 1)
+        else:
+            overall_score = det_score
+
         has_critical = any(f.severity == FindingSeverity.CRITICAL for f in findings)
         effective_score = overall_score if overall_score is not None else det_score
 
@@ -618,7 +622,7 @@ class InspectionService:
             mismatches=mismatches,
             guideline_violations=violations,
             suggested_corrections=corrections,
-            human_review_required=True,
+            human_review_required=verdict != InspectionVerdict.APPROVED,
             human_decision="PENDING",
             submission_file_path=str(file_path.resolve()) if file_path else None,
             technical_summary={
@@ -640,18 +644,24 @@ class InspectionService:
         if not report:
             raise ValueError(f"Inspection report '{submission.inspection_id}' not found.")
 
-        report.human_decision = submission.decision.upper()
+        decision = str(submission.decision).strip().upper()
+        if decision not in ("APPROVED", "CHANGES_REQUESTED", "REJECTED"):
+            raise ValueError(
+                f"Unknown human decision '{submission.decision}'. "
+                "Expected APPROVED, CHANGES_REQUESTED, or REJECTED."
+            )
+        report.human_decision = decision
         report.reviewed_by = submission.reviewer_name or submission.reviewer_email or "Compliance Reviewer"
         report.reviewer_notes = submission.reviewer_notes
         report.reviewed_at = datetime.now(timezone.utc).isoformat()
 
-        if submission.decision.upper() == "APPROVED":
+        if decision == "APPROVED":
             report.verdict = InspectionVerdict.APPROVED
             report.human_review_required = False
-        elif submission.decision.upper() == "CHANGES_REQUESTED":
+        elif decision == "CHANGES_REQUESTED":
             report.verdict = InspectionVerdict.CHANGES_REQUESTED
             report.human_review_required = True
-        elif submission.decision.upper() == "REJECTED":
+        elif decision == "REJECTED":
             report.verdict = InspectionVerdict.REJECTED
             report.human_review_required = False
 

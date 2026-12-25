@@ -9,6 +9,7 @@ from backend.app.core.auth import (
     UserContext,
     get_current_user,
     is_platform_demo_admin,
+    require_identified_user,
     verify_can_manage_brand,
     verify_tenant_access,
 )
@@ -27,7 +28,7 @@ from backend.app.models.brand_dna import (
     BrandDNASynthesis,
     BrandDNAApprovalRequest,
 )
-from backend.app.services.brand_dna_service import brand_dna_service
+from backend.app.services.brand_dna_service import BrandDNAUnavailableError, brand_dna_service
 from backend.app.services.supabase_service import supabase_service
 
 logger = logging.getLogger(__name__)
@@ -38,18 +39,14 @@ router = APIRouter(prefix="/brands", tags=["Brand Onboarding & Governance"])
 @router.get("/list", response_model=List[BrandProfile])
 def list_brands(user: UserContext = Depends(get_current_user)) -> List[BrandProfile]:
     brands = brand_service.list_brand_profiles()
-    if is_platform_demo_admin(user):
+    if settings.demo_user_enabled and is_platform_demo_admin(user):
         return brands
-    clean_user_org = (user.org_id or "").replace("-", "_").lower().strip()
+    norm = lambda v: str(v or "").replace("-", "_").lower().strip()
     return [
         b for b in brands
-        if (
-            getattr(b, "org_id", None) == user.org_id
-            or getattr(b, "owner_id", None) == user.org_id
-            or getattr(b, "org_id", None) == "default-org"
-            or clean_user_org in ("default_org", "apex_cloud")
-            or b.brand_id in ("omnigpt_ai", "omnigpt-ai", "apex_cloud", "apex-cloud-systems", "acme-technologies")
-        )
+        if norm(getattr(b, "org_id", None)) == norm(user.org_id)
+        or norm(getattr(b, "owner_id", None)) == norm(user.org_id)
+        or getattr(b, "owner_id", None) == user.user_id
     ]
 
 
@@ -58,7 +55,7 @@ def list_brands(user: UserContext = Depends(get_current_user)) -> List[BrandProf
 # ============================================================================
 
 @router.get("/dna/supabase/status")
-def get_supabase_integration_status():
+def get_supabase_integration_status(user: UserContext = Depends(require_identified_user)):
     """
     Returns connection and table schema status for Supabase persistence.
     """
@@ -70,7 +67,9 @@ def _verify_brand_management_or_default_anon(user: UserContext, target_org: str)
     while enforcing strict role & tenant isolation for authenticated users or named organizations.
     """
     clean_target = (target_org or "default-org").replace("-", "_").lower().strip()
-    if user.user_id == "anonymous-user" and (user.org_id or "default-org").replace("-", "_").lower() == "default_org" and clean_target in ("default_org", "default_dev"):
+    if (not settings.is_production and user.user_id == "anonymous-user"
+            and (user.org_id or "default-org").replace("-", "_").lower() == "default_org"
+            and clean_target in ("default_org", "default_dev")):
         return
     verify_can_manage_brand(user, target_org)
 
@@ -90,6 +89,9 @@ async def generate_brand_dna_profile(
     try:
         profile = await brand_dna_service.generate_brand_dna(input_data)
         return profile
+    except BrandDNAUnavailableError as exc:
+        # AI-only feature: no key / provider failure is a 503, never a fake profile.
+        raise HTTPException(status_code=503, detail=str(exc))
     except Exception as exc:
         logger.exception("Failed to generate Brand DNA: %s", exc)
         raise HTTPException(status_code=500, detail=f"Failed to generate Brand DNA: {str(exc)}")
@@ -218,7 +220,7 @@ def delete_brand(
     }
 
 @router.post("/scan-reference")
-async def scan_reference_image(file: UploadFile = File(...)):
+async def scan_reference_image(file: UploadFile = File(...), user: UserContext = Depends(require_identified_user)):
     settings.init_directories()
     if not file.filename:
         raise HTTPException(status_code=400, detail="Reference file required.")
@@ -236,7 +238,7 @@ async def scan_reference_image(file: UploadFile = File(...)):
         raise HTTPException(status_code=500, detail="Failed to scan reference image due to an internal processing error.")
 
 @router.post("/upload-logo")
-async def upload_brand_logo(file: UploadFile = File(...)):
+async def upload_brand_logo(file: UploadFile = File(...), user: UserContext = Depends(require_identified_user)):
     settings.init_directories()
     if not file.filename:
         raise HTTPException(status_code=400, detail="Logo image file required.")
@@ -248,7 +250,7 @@ async def upload_brand_logo(file: UploadFile = File(...)):
     }
 
 @router.post("/extract-palette")
-async def extract_palette_from_image(file: UploadFile = File(...)):
+async def extract_palette_from_image(file: UploadFile = File(...), user: UserContext = Depends(require_identified_user)):
     settings.init_directories()
     if not file.filename:
         raise HTTPException(status_code=400, detail="Image file required.")

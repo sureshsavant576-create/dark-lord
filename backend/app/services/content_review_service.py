@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from backend.app.core.config import settings
+from backend.app.core.json_store import load_json_dict, save_json
 from backend.app.models.content_review import (
     ContentType,
     ContentReviewReport,
@@ -284,25 +285,13 @@ class ContentReviewService:
 
     def _save_report(self, report: ContentReviewReport) -> None:
         with self._lock:
-            try:
-                data = self._load_all()
-                data[report.review_id] = report.model_dump()
-                tmp = self.db_path.with_suffix(".tmp")
-                tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-                tmp.replace(self.db_path)
-            except Exception as e:
-                logger.error("Failed to save content review report: %s", e)
+            data = self._load_all()
+            data[report.review_id] = report.model_dump()
+            save_json(self.db_path, data)
 
     def _load_all(self) -> Dict[str, dict]:
         with self._lock:
-            try:
-                if not self.db_path.exists():
-                    return {}
-                content = self.db_path.read_text(encoding="utf-8").strip()
-                return json.loads(content) if content else {}
-            except Exception as e:
-                logger.error("Failed to load content review reports: %s", e)
-                return {}
+            return load_json_dict(self.db_path)
 
     def get_report(self, review_id: str) -> Optional[ContentReviewReport]:
         data = self._load_all()
@@ -320,9 +309,7 @@ class ContentReviewService:
             data = self._load_all()
             if review_id in data:
                 del data[review_id]
-                tmp = self.db_path.with_suffix(".tmp")
-                tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-                tmp.replace(self.db_path)
+                save_json(self.db_path, data)
                 return True
             return False
 

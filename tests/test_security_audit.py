@@ -89,7 +89,9 @@ def test_role_based_access_control_on_brand_deletion():
     assert del_res.status_code == 403
     assert "Forbidden" in del_res.json().get("detail", "")
 
-    admin_token = auth_service.create_session_token("admin-lead", "admin", "org-alpha")
+    from tests.auth_helpers import make_user_token
+    from backend.app.core.auth import UserRole
+    admin_token = make_user_token(UserRole.ADMIN, "org-alpha", "sec-admin")
     admin_del = client.delete(
         f"/api/v1/brands/{brand_id}",
         headers={"Authorization": f"Bearer {admin_token}"}
@@ -102,7 +104,7 @@ def test_user_registration_and_password_hashing():
         json={
             "email": "security.analyst@brandshield.ai",
             "password": "SecurePassword2026!",
-            "role": "compliance_lead",
+            "role": "developer",
             "org_id": "brandshield-corp"
         }
     )
@@ -126,7 +128,7 @@ def test_user_registration_and_password_hashing():
 
     me_res = client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"})
     assert me_res.status_code == 200
-    assert me_res.json()["role"] == "compliance_lead"
+    assert me_res.json()["role"] == "developer"
 
     bad_login = client.post(
         "/api/v1/auth/login",

@@ -12,6 +12,7 @@ from backend.app.ai.base import ProviderStatus
 from backend.app.ai.gateway import ai_gateway
 from backend.app.ai.gemini_provider import extract_json_from_llm
 from backend.app.core.config import settings
+from backend.app.core.json_store import load_json_dict, save_json
 from backend.app.models.brand import (
     BrandProfile,
     BrandProfileConfirmationRequest,
@@ -31,7 +32,7 @@ def slugify_brand_name(name: str) -> str:
 class BrandService:
 
     def __init__(self, db_path: Optional[Path] = None):
-        self.db_path = db_path or (settings.DB_DIR / "brand_profiles.json")
+        self.db_path = db_path or (settings.resolve_path(settings.DB_DIR) / "brand_profiles.json")
         self._lock = threading.RLock()
         self._ensure_db()
 
@@ -54,13 +55,11 @@ class BrandService:
                 return parsed if isinstance(parsed, dict) else {}
             except Exception as exc:
                 logger.error("Error reading brand profiles database: %s", exc)
-                return {}
+                raise
 
     def _save_all(self, data: Dict[str, dict]) -> None:
         with self._lock:
-            temp_path = self.db_path.with_suffix(".tmp")
-            temp_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
-            temp_path.replace(self.db_path)
+            save_json(self.db_path, data)
 
     def get_brand_profile(self, brand_id: str) -> Optional[BrandProfile]:
         if not brand_id:

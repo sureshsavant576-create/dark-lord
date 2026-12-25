@@ -1,7 +1,6 @@
 from __future__ import annotations
 import json
 import logging
-import re
 import threading
 import uuid
 from datetime import datetime, timezone
@@ -11,6 +10,7 @@ from typing import Any, Dict, List, Optional
 from backend.app.ai.gateway import ai_gateway
 from backend.app.ai.gemini_provider import extract_json_from_llm
 from backend.app.core.config import settings
+from backend.app.core.json_store import load_json_dict, save_json
 from backend.app.models.brand import BrandProfile, ProfileStatus
 from backend.app.models.brand_dna import (
     BrandDNAApprovalRequest,
@@ -26,220 +26,18 @@ from backend.app.services.supabase_service import supabase_service
 logger = logging.getLogger(__name__)
 
 
-def generate_deterministic_brand_dna(facts: BrandDNAFacts) -> BrandDNASynthesis:
-    """
-    High-fidelity deterministic brand DNA fallback when cloud AI API is unconfigured or rate-limited.
-    Grounds all outputs strictly on user-provided industry, values, and personality.
-    """
-    industry_lower = facts.industry.lower()
-    comm_lower = facts.communication_personality.lower()
-    pos_lower = facts.brand_positioning.lower()
 
-    # Determine primary palette by industry ethos
-    if any(k in industry_lower for k in ["fintech", "finance", "bank", "crypto"]):
-        primary_hexes = ["#0F172A", "#2563EB", "#10B981", "#F8FAFC"]
-        color_names = {"primary": "Midnight Navy", "secondary": "Trust Royal Blue", "accent": "Verification Emerald"}
-        typography = {"headline_font": "Plus Jakarta Sans", "body_font": "Inter", "accent_font": "JetBrains Mono", "hierarchy_notes": "Use crisp tabular numerals and high-legibility sans-serif."}
-        style_ethos = "Institutional Modernist & Secure"
-    elif any(k in industry_lower for k in ["health", "bio", "med", "wellness"]):
-        primary_hexes = ["#064E3B", "#059669", "#34D399", "#F0FDF4"]
-        color_names = {"primary": "Deep Forest Spruce", "secondary": "Clinical Emerald", "accent": "Vitality Mint"}
-        typography = {"headline_font": "Plus Jakarta Sans", "body_font": "Inter", "accent_font": "DM Sans", "hierarchy_notes": "Warm, accessible human-centered type with open apertures."}
-        style_ethos = "Empathetic Clinical Vitality"
-    elif any(k in industry_lower for k in ["luxury", "fashion", "apparel", "beauty"]):
-        primary_hexes = ["#18181B", "#D4AF37", "#71717A", "#FAFAFA"]
-        color_names = {"primary": "Onyx Black", "secondary": "Refined Gold", "accent": "Cashmere Stone"}
-        typography = {"headline_font": "Playfair Display", "body_font": "Inter", "accent_font": "Cinzel", "hierarchy_notes": "Editorial serif headers paired with minimalist sans-serif body."}
-        style_ethos = "High-End Editorial Sophistication"
-    elif any(k in industry_lower for k in ["dev", "tech", "software", "saas", "ai", "cloud"]):
-        primary_hexes = ["#0B0F19", "#6366F1", "#818CF8", "#10B981"]
-        color_names = {"primary": "Deep Void Navy", "secondary": "Electric Indigo", "accent": "Compiler Emerald"}
-        typography = {"headline_font": "Plus Jakarta Sans", "body_font": "Inter", "accent_font": "JetBrains Mono", "hierarchy_notes": "Technical authority: clean geometric sans with monospace code annotations."}
-        style_ethos = "Developer-Centric High-Density Precision"
-    else:
-        primary_hexes = ["#111827", "#4F46E5", "#06B6D4", "#F9FAFB"]
-        color_names = {"primary": "Obsidian Slate", "secondary": "Vibrant Indigo", "accent": "Cyan Spark"}
-        typography = {"headline_font": "Plus Jakarta Sans", "body_font": "Inter", "accent_font": "Space Grotesk", "hierarchy_notes": "Clear, confident modern geometric type system."}
-        style_ethos = "Clean Contemporary Professionalism"
+class BrandDNAUnavailableError(RuntimeError):
+    """Real AI synthesis cannot run (no GEMINI_API_KEY or provider failure).
 
-    # Extract personality traits from user input
-    personality_tokens = [t.strip().capitalize() for t in re.split(r"[,;/]+", facts.communication_personality) if t.strip()]
-    if not personality_tokens:
-        personality_tokens = ["Empowering", "Direct", "Reliable"]
-
-    # Extract values
-    value_tokens = [v.strip().capitalize() for v in re.split(r"[,;/]+", facts.company_values) if v.strip()]
-    if not value_tokens:
-        value_tokens = ["Integrity", "Excellence", "Transparency"]
-
-    # Voice and tone
-    voice_and_tone = {
-        "primary_voice": facts.communication_personality.strip(),
-        "contextual_tone": f"Balanced between {facts.desired_customer_perception} and approachable authority.",
-        "brand_attributes": personality_tokens[:4]
-    }
-
-    # Messaging guidelines
-    messaging = [
-        f"Lead with the core proposition: '{facts.brand_positioning}'.",
-        f"Emphasize tangible outcomes across '{facts.products_and_services}'.",
-        f"Reflect the primary customer perception: '{facts.desired_customer_perception}'.",
-        "Keep claims verifiable, clear, and grounded in engineering facts without hyperbolic puffery."
-    ]
-
-    # Preferred terminology
-    preferred = [t for t in (personality_tokens + value_tokens) if len(t) > 3][:6]
-    preferred.extend(["Enterprise-grade", "Verified", "Standard"])
-
-    # Words to avoid
-    avoid = ["Cheap", "Magic", "Guaranteed 100% overnight", "Effortless hack", "Untested"]
-    if "luxury" in industry_lower:
-        avoid.extend(["Budget", "Discount", "Mass-market"])
-    if "fintech" in industry_lower or "tech" in industry_lower:
-        avoid.extend(["Risk-free", "Unregulated", "Loopholes"])
-
-    # Visual Dos and Don'ts
-    dos = [
-        f"Maintain consistent use of approved palette ({', '.join(primary_hexes[:3])}).",
-        "Ensure at least 35% negative space in marketing layouts for maximum legibility.",
-        f"Apply {typography['headline_font']} strictly for primary titles and banners."
-    ]
-    donts = [
-        "Do not stretch, rotate, or alter the aspect ratio of the official company brandmark.",
-        "Do not use saturated, neon, or unapproved off-brand background colors.",
-        "Do not place body copy over low-contrast or cluttered image textures."
-    ]
-
-    return BrandDNASynthesis(
-        source="ai_synthesized",
-        brand_personality=personality_tokens[:6],
-        brand_positioning=facts.brand_positioning,
-        brand_voice_and_tone=voice_and_tone,
-        primary_and_secondary_colours=color_names,
-        colour_hex_codes=primary_hexes,
-        typography_recommendations=typography,
-        visual_identity={
-            "style_ethos": style_ethos,
-            "iconography": "Crisp 1.5px mono stroke geometric icons",
-            "negative_space_ratio": "35% - 50%"
-        },
-        photography_preferences=[
-            "High contrast natural directional lighting",
-            "Authentic product environment and workflow captures",
-            "Avoid staged stock photography with artificial poses"
-        ],
-        design_language={
-            "corner_radius": "8px (subtle modern curve)",
-            "border_treatment": "1px subtle semi-transparent borders",
-            "elevation": "Layered subtle drop-shadows with 12px blur"
-        },
-        messaging_guidelines=messaging,
-        preferred_terminology=list(dict.fromkeys(preferred)),
-        words_to_avoid=list(dict.fromkeys(avoid)),
-        visual_dos_and_donts={"dos": dos, "donts": donts},
-        confidence_score=0.94,
-        synthesis_rationale=f"Synthesized directly from verified company facts across {facts.industry} targeting {facts.target_audience}."
-    )
-
-
-class BrandDNAService:
-    """
-    Manages the lifecycle of AI-powered Brand DNA:
-    1. Collects 10 company facts.
-    2. Synthesizes 13 structured Brand DNA attributes via Gemini API.
-    3. Strictly distinguishes company-provided facts from AI recommendations.
-    4. Allows interactive user review and edits.
-    5. Requires explicit user approval before activation.
-    6. Saves approved profiles to Supabase with local atomic JSON backup.
+    Brand DNA is AI-only: no rule-based/local fallback, and nothing is
+    labelled ai_synthesized unless a real model produced it.
     """
 
-    def __init__(self, db_path: Optional[Path] = None):
-        self.db_path = db_path or (settings.DB_DIR / "brand_dna_profiles.json")
-        self._lock = threading.RLock()
-        self._ensure_db()
 
-    def _ensure_db(self) -> None:
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        if not self.db_path.exists():
-            self.db_path.write_text("{}", encoding="utf-8")
-
-    def _load_all(self) -> Dict[str, dict]:
-        with self._lock:
-            try:
-                content = self.db_path.read_text(encoding="utf-8").strip()
-                return json.loads(content) if content else {}
-            except Exception as exc:
-                logger.error("Error reading Brand DNA profiles database: %s", exc)
-                return {}
-
-    def _save_all(self, data: Dict[str, dict]) -> None:
-        with self._lock:
-            temp_path = self.db_path.with_suffix(".tmp")
-            temp_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
-            temp_path.replace(self.db_path)
-
-    def get_dna_profile(self, dna_id: str) -> Optional[BrandDNAProfile]:
-        data = self._load_all()
-        raw = data.get(dna_id)
-        if not raw:
-            # Fallback check by brand_id
-            for p in data.values():
-                if p.get("brand_id") == dna_id:
-                    return BrandDNAProfile(**p)
-            return None
-        return BrandDNAProfile(**raw)
-
-    def list_dna_profiles(self) -> List[BrandDNAProfile]:
-        data = self._load_all()
-        return [BrandDNAProfile(**p) for p in data.values()]
-
-    def save_dna_profile(self, profile: BrandDNAProfile) -> BrandDNAProfile:
-        with self._lock:
-            data = self._load_all()
-            profile.updated_at = datetime.now(timezone.utc).isoformat()
-            data[profile.dna_id] = profile.model_dump()
-            self._save_all(data)
-            return profile
-
-    def delete_dna_profile(self, dna_id: str) -> bool:
-        with self._lock:
-            data = self._load_all()
-            if dna_id in data:
-                del data[dna_id]
-                self._save_all(data)
-                return True
-            return False
-
-    async def generate_brand_dna(self, input_data: BrandDNAInput) -> BrandDNAProfile:
-        """
-        Generates a structured Brand DNA profile using Gemini API (or domain-aware deterministic engine).
-        Strictly distinguishes company-provided facts from AI recommendations.
-        """
-        brand_id = slugify_brand_name(input_data.company_name)
-        dna_id = f"dna-{brand_id}-{uuid.uuid4().hex[:6]}"
-
-        # Step 1: Package immutable company facts
-        facts = BrandDNAFacts(
-            company_name=input_data.company_name.strip(),
-            industry=input_data.industry.strip(),
-            business_description=input_data.business_description.strip(),
-            products_and_services=input_data.products_and_services.strip(),
-            target_audience=input_data.target_audience.strip(),
-            company_values=input_data.company_values.strip(),
-            brand_positioning=input_data.brand_positioning.strip(),
-            desired_customer_perception=input_data.desired_customer_perception.strip(),
-            communication_personality=input_data.communication_personality.strip(),
-            reference_brands=input_data.reference_brands.strip() if input_data.reference_brands else ""
-        )
-
-        # Step 2: Query Gemini API to synthesize the 13 required Brand DNA items
-        ai_recommendations: Optional[BrandDNASynthesis] = None
-        used_model = settings.DEFAULT_TEXT_MODEL
-
-        if settings.has_gemini:
-            try:
-                gemini_provider = ai_gateway.get_provider("gemini")
-                prompt = f"""
+def build_brand_dna_prompt(facts: BrandDNAFacts) -> str:
+    """Exact prompt sent to Gemini for Brand DNA synthesis (AI-only path)."""
+    return f"""
 You are the Chief Brand Architect & Executive Creative Director for Sanket AI Brand Governance.
 Analyze the following authentic company facts and synthesize a structured, professional Brand DNA profile.
 
@@ -314,18 +112,117 @@ Analyze the following authentic company facts and synthesize a structured, profe
 }}
 ```
 """
-                raw_text, used_model = gemini_provider._generate_with_fallback(prompt)
-                parsed_json = extract_json_from_llm(raw_text)
-                ai_recommendations = BrandDNASynthesis(**parsed_json)
-                logger.info("Successfully synthesized Brand DNA via Gemini (%s) for '%s'.", used_model, facts.company_name)
-            except Exception as exc:
-                logger.warning("Gemini brand DNA synthesis error for '%s': %s. Falling back to deterministic engine.", facts.company_name, exc)
-                ai_recommendations = None
 
-        # Fallback to deterministic engine if Gemini did not produce a result
-        if not ai_recommendations:
-            ai_recommendations = generate_deterministic_brand_dna(facts)
-            used_model = "deterministic-rule-engine"
+
+def parse_brand_dna_synthesis(raw_text: str) -> BrandDNASynthesis:
+    """Parse + validate real model output; raise instead of faking a profile."""
+    parsed = extract_json_from_llm(raw_text)
+    if not parsed:
+        raise BrandDNAUnavailableError("Gemini returned no parseable JSON for Brand DNA synthesis.")
+    synthesis = BrandDNASynthesis(**parsed)
+    if not synthesis.brand_personality or not synthesis.colour_hex_codes or not synthesis.messaging_guidelines:
+        raise BrandDNAUnavailableError("Gemini Brand DNA output was missing required sections.")
+    return synthesis
+
+
+class BrandDNAService:
+    """
+    Manages the lifecycle of AI-powered Brand DNA:
+    1. Collects 10 company facts.
+    2. Synthesizes 13 structured Brand DNA attributes via Gemini API.
+    3. Strictly distinguishes company-provided facts from AI recommendations.
+    4. Allows interactive user review and edits.
+    5. Requires explicit user approval before activation.
+    6. Saves approved profiles to Supabase with local atomic JSON backup.
+    """
+
+    def __init__(self, db_path: Optional[Path] = None):
+        self.db_path = db_path or (settings.resolve_path(settings.DB_DIR) / "brand_dna_profiles.json")
+        self._lock = threading.RLock()
+        self._ensure_db()
+
+    def _ensure_db(self) -> None:
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        if not self.db_path.exists():
+            self.db_path.write_text("{}", encoding="utf-8")
+
+    def _load_all(self) -> Dict[str, dict]:
+        with self._lock:
+            return load_json_dict(self.db_path)
+
+    def _save_all(self, data: Dict[str, dict]) -> None:
+        with self._lock:
+            save_json(self.db_path, data)
+
+    def get_dna_profile(self, dna_id: str) -> Optional[BrandDNAProfile]:
+        data = self._load_all()
+        raw = data.get(dna_id)
+        if not raw:
+            # Fallback check by brand_id
+            for p in data.values():
+                if p.get("brand_id") == dna_id:
+                    return BrandDNAProfile(**p)
+            return None
+        return BrandDNAProfile(**raw)
+
+    def list_dna_profiles(self) -> List[BrandDNAProfile]:
+        data = self._load_all()
+        return [BrandDNAProfile(**p) for p in data.values()]
+
+    def save_dna_profile(self, profile: BrandDNAProfile) -> BrandDNAProfile:
+        with self._lock:
+            data = self._load_all()
+            profile.updated_at = datetime.now(timezone.utc).isoformat()
+            data[profile.dna_id] = profile.model_dump()
+            self._save_all(data)
+            return profile
+
+    def delete_dna_profile(self, dna_id: str) -> bool:
+        with self._lock:
+            data = self._load_all()
+            if dna_id in data:
+                del data[dna_id]
+                self._save_all(data)
+                return True
+            return False
+
+    async def generate_brand_dna(self, input_data: BrandDNAInput) -> BrandDNAProfile:
+        """
+        Generates a structured Brand DNA profile using the Gemini API only (AI-only; raises BrandDNAUnavailableError without GEMINI_API_KEY).
+        Strictly distinguishes company-provided facts from AI recommendations.
+        """
+        brand_id = slugify_brand_name(input_data.company_name)
+        dna_id = f"dna-{brand_id}-{uuid.uuid4().hex[:6]}"
+
+        # Step 1: Package immutable company facts
+        facts = BrandDNAFacts(
+            company_name=input_data.company_name.strip(),
+            industry=input_data.industry.strip(),
+            business_description=input_data.business_description.strip(),
+            products_and_services=input_data.products_and_services.strip(),
+            target_audience=input_data.target_audience.strip(),
+            company_values=input_data.company_values.strip(),
+            brand_positioning=input_data.brand_positioning.strip(),
+            desired_customer_perception=input_data.desired_customer_perception.strip(),
+            communication_personality=input_data.communication_personality.strip(),
+            reference_brands=input_data.reference_brands.strip() if input_data.reference_brands else ""
+        )
+
+        # Step 2: Real AI synthesis via Gemini. No key / failure = honest error.
+        if not settings.has_gemini:
+            raise BrandDNAUnavailableError(
+                "Brand DNA synthesis requires a real AI key: set GEMINI_API_KEY "
+                "in the environment. Sanket AI does not generate Brand DNA locally."
+            )
+        gemini_provider = ai_gateway.get_provider("gemini")
+        try:
+            raw_text, used_model = gemini_provider._generate_with_fallback(build_brand_dna_prompt(facts))
+            ai_recommendations = parse_brand_dna_synthesis(raw_text)
+        except BrandDNAUnavailableError:
+            raise
+        except Exception as exc:
+            raise BrandDNAUnavailableError(f"Gemini Brand DNA synthesis failed: {exc}") from exc
+        logger.info("Successfully synthesized Brand DNA via Gemini (%s) for '%s'.", used_model, facts.company_name)
 
         # Step 3: Package into draft profile pending user approval
         profile = BrandDNAProfile(
@@ -337,7 +234,7 @@ Analyze the following authentic company facts and synthesize a structured, profe
             is_approved=False,
             company_facts=facts,
             ai_recommendations=ai_recommendations,
-            ai_provider_used="gemini" if "gemini" in used_model.lower() else "deterministic",
+            ai_provider_used="gemini",
             ai_model_used=used_model
         )
 

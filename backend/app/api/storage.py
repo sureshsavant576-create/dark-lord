@@ -52,7 +52,12 @@ async def secure_file_upload(
     """
     clean_org = sanitize_org_id(org_id)
     verify_tenant_access(user, clean_org)
-    content = await file.read()
+    user_id, user_role = user.user_id, user.role.value  # audit actor from auth, not form fields
+    if file.size and file.size > 30 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="File exceeds maximum allowed size of 30MB.")
+    content = await file.read(30 * 1024 * 1024 + 1)
+    if len(content) > 30 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="File exceeds maximum allowed size of 30MB.")
 
     # 1. Inspect magic bytes
     is_valid, detected_mime, message = inspect_file_magic_bytes(content, file.filename or "file")
@@ -147,7 +152,8 @@ def get_secure_file(
     # Multi-tenant data isolation: Block accessing files from another organization
     verify_tenant_access(user, clean_org)
 
-    effective_role = user_role or user.role.value
+    effective_role = user.role.value  # clearance from auth, not query param
+    user_id = user.user_id
     # 1. Clearance check for confidential company files
     if (user.role == AuthUserRole.DEVELOPER and confidentiality.upper() in ("CONFIDENTIAL", "RESTRICTED")) or not check_role_clearance(effective_role, confidentiality):
         audit_service.log_event(
